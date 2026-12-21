@@ -360,8 +360,13 @@ public:
     HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation* op) override {
         HRESULT hr = E_POINTER;
         if (op) {
-            hr = op->GetActivateResult(&result_, __uuidof(IAudioClient),
-                                       reinterpret_cast<void**>(client_.put_void()));
+            // Сигнатура SDK: результат активации + интерфейс (IUnknown**).
+            IUnknown* activated = nullptr;
+            hr = op->GetActivateResult(&result_, &activated);
+            if (SUCCEEDED(hr) && activated) {
+                hr = activated->QueryInterface(__uuidof(IAudioClient), client_.put_void());
+            }
+            if (activated) activated->Release();
         }
         if (FAILED(hr)) result_ = hr;
         SetEvent(event_);
@@ -445,15 +450,17 @@ void CaptureDefaultDevice(IMMDeviceEnumerator* enumerator) {
     // Две попытки: сначала процесс плеера, затем системный микс.
     for (int attempt = 0; attempt < 2; ++attempt) {
         const bool wantProcess = attempt == 0 && targetPid != 0;
-        client.reset();
-        capture.reset();
+        // Свежие указатели на каждую попытку: освобождение старых берёт на
+        // себя деструктор, отдельный сброс не нужен.
+        winrt::com_ptr<IAudioClient> attemptClient;
+        winrt::com_ptr<IAudioCaptureClient> attemptCapture;
         format = nullptr;
         supported = true;
         isProcess = false;
 
         if (wantProcess) {
-            client = ActivateProcessClient(targetPid);
-            if (!client) {
+            attemptClient = ActivateProcessClient(targetPid);
+            if (!attemptClient) {
                 Wh_Log(L"Dynamic Pill: process loopback unavailable, using system mix");
                 continue;
             }
@@ -464,10 +471,10 @@ void CaptureDefaultDevice(IMMDeviceEnumerator* enumerator) {
             const auto device = DefaultDevice(enumerator);
             if (!device ||
                 FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                        client.put_void()))) {
+                                        attemptClient.put_void()))) {
                 return;
             }
-            if (FAILED(client->GetMixFormat(&format))) return;
+            if (FAILED(attemptClient->GetMixFormat(&format))) return;
             deviceId = DeviceId(device.get());
         }
 
@@ -497,15 +504,21 @@ void CaptureDefaultDevice(IMMDeviceEnumerator* enumerator) {
             (isProcess ? AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                              AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
                        : 0);
-        HRESULT hr = supported ? client->Initialize(AUDCLNT_SHAREMODE_SHARED, streamFlags,
-                                                    1000000, 0, format, nullptr)
+        HRESULT hr = supported ? attemptClient->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                                           streamFlags, 1000000, 0, format,
+                                                           nullptr)
                                : E_FAIL;
         if (SUCCEEDED(hr)) {
-            hr = client->GetService(__uuidof(IAudioCaptureClient), capture.put_void());
+            hr = attemptClient->GetService(__uuidof(IAudioCaptureClient),
+                                           attemptCapture.put_void());
         }
-        if (SUCCEEDED(hr)) hr = client->Start();
+        if (SUCCEEDED(hr)) hr = attemptClient->Start();
         if (!isProcess) CoTaskMemFree(format);
-        if (SUCCEEDED(hr)) break;
+        if (SUCCEEDED(hr)) {
+            client = std::move(attemptClient);
+            capture = std::move(attemptCapture);
+            break;
+        }
 
         if (isProcess) {
             Wh_Log(L"Dynamic Pill: process loopback init failed (0x%08lX), using system mix", hr);
@@ -1304,12 +1317,13 @@ void DrawPlayPause(Graphics& g, float cx, float cy, bool playing, const Color& c
 // ─── Окно-подложка с размытием (Windows 11) ─────────────────────────────────
 
 // DWMWA_SYSTEMBACKDROP_TYPE появился в Windows 11 22H2 (build 22621);
-// в старых SDK этих значений нет.
+// в старых SDK этих значений нет. DwmSetWindowAttribute принимает DWORD,
+// поэтому достаточно числовых констант.
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
-#define DWMWA_USE_IMMERSIVE_DARK_MODE static_cast<DWM_WINDOWATTRIBUTE>(20)
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 #ifndef DWMWA_SYSTEMBACKDROP_TYPE
-#define DWMWA_SYSTEMBACKDROP_TYPE static_cast<DWM_WINDOWATTRIBUTE>(38)
+#define DWMWA_SYSTEMBACKDROP_TYPE 38
 #endif
 constexpr DWORD kBackdropAcrylic = 3;  // DWMSBT_TRANSIENTWINDOW: тёмный акрил
 
