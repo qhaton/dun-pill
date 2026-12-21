@@ -83,8 +83,6 @@
 #include <shellapi.h>
 
 #include <algorithm>
-using std::max;
-using std::min;
 
 #include <gdiplus.h>
 #include <audioclient.h>
