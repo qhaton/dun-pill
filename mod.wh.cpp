@@ -5,7 +5,7 @@
 // @version         2.7.0
 // @author          qhaton
 // @include         explorer.exe
-// @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject -ldwmapi -laudioclient
+// @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject -ldwmapi
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -385,6 +385,20 @@ private:
 // Активирует IAudioClient для захвата звука одного дерева процессов.
 // Недоступно на старых Windows — тогда возвращается nullptr (фолбэк на микс).
 winrt::com_ptr<IAudioClient> ActivateProcessClient(DWORD pid) {
+    // В тулчейне мода нет импорт-библиотеки mmdevapi, поэтому функцию
+    // берём из DLL на лету (так же поступают miniaudio и openal-soft).
+    using ActivateAudioInterfaceAsyncFn = HRESULT(WINAPI*)(
+        LPCWSTR, REFIID, PROPVARIANT*, IActivateAudioInterfaceCompletionHandler*,
+        IActivateAudioInterfaceAsyncOperation**);
+    HMODULE mmdevapi = GetModuleHandleW(L"mmdevapi.dll");
+    if (!mmdevapi) mmdevapi = LoadLibraryW(L"mmdevapi.dll");
+    const auto activateAsync = reinterpret_cast<ActivateAudioInterfaceAsyncFn>(
+        mmdevapi ? GetProcAddress(mmdevapi, "ActivateAudioInterfaceAsync") : nullptr);
+    if (!activateAsync) {
+        Wh_Log(L"Dynamic Pill: ActivateAudioInterfaceAsync not found in mmdevapi.dll");
+        return nullptr;
+    }
+
     AUDIOCLIENT_ACTIVATION_PARAMS params{};
     params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
     params.u.ProcessLoopbackParams.TargetProcessId = pid;
@@ -397,9 +411,8 @@ winrt::com_ptr<IAudioClient> ActivateProcessClient(DWORD pid) {
 
     ProcessLoopbackHandler* handler = new ProcessLoopbackHandler();
     IActivateAudioInterfaceAsyncOperation* operation = nullptr;
-    const HRESULT hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
-                                                   __uuidof(IAudioClient), &value, handler,
-                                                   &operation);
+    const HRESULT hr = activateAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                                     __uuidof(IAudioClient), &value, handler, &operation);
     winrt::com_ptr<IAudioClient> client;
     if (FAILED(hr)) {
         Wh_Log(L"Dynamic Pill: process loopback activation failed (0x%08lX)", hr);
