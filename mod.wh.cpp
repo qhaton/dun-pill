@@ -2,10 +2,10 @@
 // @id              dynamic-pill-overlay
 // @name            DynamicPill
 // @description     Минималистичный музыкальный островок в стиле Apple для Windows: управление воспроизведением, обложка альбома, аудиоэквалайзер и системные уведомления.
-// @version         2.6.0
+// @version         2.7.0
 // @author          qhaton
 // @include         explorer.exe
-// @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject
+// @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject -ldwmapi
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -20,16 +20,16 @@
 
 - **Мини-плеер:** отображает обложку и анимированный эквалайзер.
 - **Управление музыкой:** раскрытый плеер позволяет переключать треки и управлять воспроизведением.
-- **Прогресс:** нажмите на шкалу, чтобы перейти к нужному месту композиции.
-- **Аудиореактивность:** эквалайзер реагирует на звук, воспроизводимый системой.
+- **Прогресс:** нажмите на шкалу или перетащите ползунок, чтобы перемотать трек.
+- **Аудиореактивность:** эквалайзер реагирует на звук текущего плеера, а не на весь системный микс.
 - **Уведомления:** подключение питания, энергосбережение и Bluetooth-устройства.
-- **Настройка внешнего вида:** размеры, положение и обводка.
+- **Настройка внешнего вида:** размеры, положение, обводка, шрифт и блюр фона (Windows 11 22H2+).
 
 ## Управление
 
 - Нажмите на островок, чтобы раскрыть или свернуть плеер.
 - Наведите курсор на шкалу прогресса — появится ползунок перемотки.
-- Нажмите на шкалу прогресса в раскрытом плеере, чтобы перемотать трек.
+- Нажмите или перетащите шкалу прогресса в раскрытом плеере, чтобы перемотать трек.
 - Нажатие вне плеера сворачивает его.
 - Средняя кнопка мыши по островку или Ctrl+Alt+F8 (запасной вариант Ctrl+Shift+F8) показывают тестовое уведомление.
 
@@ -38,8 +38,8 @@
 - Для обложек и информации о треке приложение-плеер должно поддерживать медиасессию Windows.
 - На нескольких мониторах островок показывается сверху того монитора, где находится курсор.
 - Пока островок скрыт из-за полноэкранного приложения, опрос плеера, захват звука и отрисовка остановлены.
-- Используется шрифт **SF Pro** или **Inter**, если они установлены; иначе системный.
-- Эквалайзер только анализирует системный звук и не меняет его.
+- Шрифт настраивается в настройках; по умолчанию **Inter** (нужен установленный шрифт).
+- Эквалайзер только анализирует звук и не меняет его; без настройки «только для плеера» — весь системный микс.
 */
 // ==/WindhawkModReadme==
 
@@ -66,6 +66,15 @@
 - hideInFullscreen: true
   $name: Скрывать в полноэкранном режиме
   $description: Автоматически скрывает островок, когда активно полноэкранное приложение.
+- fontFamily: Inter
+  $name: Шрифт
+  $description: Семейство шрифта (например Inter, SF Pro Text, Segoe UI). Шрифт должен быть установлен.
+- blurBackground: false
+  $name: Блюр фона (Windows 11 22H2+)
+  $description: Акриловое размытие под островком. Требует Windows 11 22H2 или новее, иначе отключается.
+- equalizerOnlyPlayer: true
+  $name: Эквалайзер только для текущего плеера
+  $description: Полосы реагируют лишь на звук приложения, играющего трек. Если процесс определить не удалось — используется весь системный звук.
 */
 // ==/WindhawkModSettings==
 
@@ -79,9 +88,34 @@ using std::min;
 
 #include <gdiplus.h>
 #include <audioclient.h>
+#if defined(__has_include) && __has_include(<audioclientactivationparams.h>)
+#include <audioclientactivationparams.h>
+#else
+// Старый SDK без process loopback: объявляем нужные типы сами.
+enum AUDIOCLIENT_ACTIVATION_TYPE { AUDIOCLIENT_ACTIVATION_TYPE_DEFAULT,
+                                   AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK };
+enum PROCESS_LOOPBACK_MODE { PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                             PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE };
+struct AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+    DWORD TargetProcessId;
+    PROCESS_LOOPBACK_MODE ProcessLoopbackMode;
+};
+struct AUDIOCLIENT_ACTIVATION_PARAMS {
+    AUDIOCLIENT_ACTIVATION_TYPE ActivationType;
+    union {
+        AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS ProcessLoopbackParams;
+    } u;
+};
+#endif
+#ifndef VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK
+#define VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK L"VAD\\Process_Loopback"
+#endif
 #include <mmdeviceapi.h>
 #include <mmreg.h>
 #include <process.h>
+#include <appmodel.h>
+#include <dwmapi.h>
+#include <tlhelp32.h>
 
 #include <winrt/base.h>
 #include <winrt/Windows.Devices.Bluetooth.h>
@@ -155,7 +189,8 @@ struct CommandRequest {
 
 struct Settings {
     float compactW, compactH, top, expandedW, expandedH;
-    bool border, hideFullscreen;
+    bool border, hideFullscreen, blur, playerOnly;
+    std::wstring fontFamily;
 } g_cfg;  // после запуска потоков меняется только в потоке интерфейса
 
 using ArtBytes = std::shared_ptr<const std::vector<BYTE>>;
@@ -187,6 +222,8 @@ HANDLE g_threads[4];
 std::atomic<HWND> g_hwnd{nullptr};
 std::atomic<bool> g_suspended{false};  // островок скрыт: фоновая работа на паузе
 std::atomic<bool> g_settingsDirty{false};  // настройки смен до создания окна
+std::atomic<bool> g_playerOnly{true};      // эквалайзер слушает только текущий плеер
+std::atomic<DWORD> g_targetPid{0};         // PID процесса плеера, 0 — системный микс
 std::array<std::atomic<float>, kBars> g_levels{};
 
 float Clamp01(float v) { return std::fmax(0.0f, std::fmin(1.0f, v)); }
@@ -217,6 +254,10 @@ void LoadSettings() {
     g_cfg.top = static_cast<float>(std::clamp(Wh_GetIntSetting(L"topOffset"), 0, 200));
     g_cfg.border = Wh_GetIntSetting(L"showBorder") != 0;
     g_cfg.hideFullscreen = Wh_GetIntSetting(L"hideInFullscreen") != 0;
+    g_cfg.blur = Wh_GetIntSetting(L"blurBackground") != 0;
+    g_cfg.playerOnly = Wh_GetIntSetting(L"equalizerOnlyPlayer") != 0;
+    g_cfg.fontFamily = Wh_GetStringSetting(L"fontFamily");
+    g_playerOnly.store(g_cfg.playerOnly);
 }
 
 // Окна папок в отдельном процессе запускаются с /factory или -Embedding.
@@ -284,57 +325,201 @@ winrt::com_ptr<IMMDevice> DefaultDevice(IMMDeviceEnumerator* enumerator) {
     return device;
 }
 
-// Слушает устройство по умолчанию, пока оно не сменится, не пропадёт
+// Завершение асинхронной ActivateAudioInterfaceAsync для process loopback.
+class ProcessLoopbackHandler final : public IActivateAudioInterfaceCompletionHandler {
+public:
+    ProcessLoopbackHandler() : event_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+    ~ProcessLoopbackHandler() {
+        if (event_) CloseHandle(event_);
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) ||
+            riid == __uuidof(IActivateAudioInterfaceCompletionHandler)) {
+            *ppv = static_cast<IActivateAudioInterfaceCompletionHandler*>(this);
+        } else if (riid == __uuidof(IAgileObject)) {
+            *ppv = static_cast<IUnknown*>(
+                static_cast<IActivateAudioInterfaceCompletionHandler*>(this));
+        } else {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG refs = InterlockedDecrement(&refs_);
+        if (refs == 0) delete this;
+        return refs;
+    }
+
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation* op) override {
+        HRESULT hr = E_POINTER;
+        if (op) {
+            hr = op->GetActivateResult(&result_, __uuidof(IAudioClient),
+                                       reinterpret_cast<void**>(client_.put_void()));
+        }
+        if (FAILED(hr)) result_ = hr;
+        SetEvent(event_);
+        return S_OK;
+    }
+
+    bool Wait(DWORD ms) { return WaitForSingleObject(event_, ms) == WAIT_OBJECT_0; }
+    HRESULT Result() const { return result_; }
+    winrt::com_ptr<IAudioClient> TakeClient() { return client_; }
+
+private:
+    LONG refs_ = 1;
+    HANDLE event_ = nullptr;
+    HRESULT result_ = E_FAIL;
+    winrt::com_ptr<IAudioClient> client_;
+};
+
+// Активирует IAudioClient для захвата звука одного дерева процессов.
+// Недоступно на старых Windows — тогда возвращается nullptr (фолбэк на микс).
+winrt::com_ptr<IAudioClient> ActivateProcessClient(DWORD pid) {
+    AUDIOCLIENT_ACTIVATION_PARAMS params{};
+    params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    params.u.ProcessLoopbackParams.TargetProcessId = pid;
+    params.u.ProcessLoopbackParams.ProcessLoopbackMode =
+        PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+    PROPVARIANT value{};
+    value.vt = VT_BLOB;
+    value.blob.cbSize = sizeof(params);
+    value.blob.pBlobData = reinterpret_cast<BYTE*>(&params);
+
+    ProcessLoopbackHandler* handler = new ProcessLoopbackHandler();
+    IActivateAudioInterfaceAsyncOperation* operation = nullptr;
+    const HRESULT hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                                                   __uuidof(IAudioClient), &value, handler,
+                                                   &operation);
+    winrt::com_ptr<IAudioClient> client;
+    if (FAILED(hr)) {
+        Wh_Log(L"Dynamic Pill: process loopback activation failed (0x%08lX)", hr);
+    } else if (!handler->Wait(5000)) {
+        Wh_Log(L"Dynamic Pill: process loopback activation timed out");
+    } else if (SUCCEEDED(handler->Result())) {
+        client = handler->TakeClient();
+    } else {
+        Wh_Log(L"Dynamic Pill: process loopback error (0x%08lX)", handler->Result());
+    }
+    if (operation) operation->Release();
+    handler->Release();  // при таймауте обработчик может утечь — это лучше зависания
+    return client;
+}
+
+// GetMixFormat недоступен для VAD-активации: запрашиваем фиксированный формат,
+// движок WASAPI сам конвертирует его в формат устройства.
+WAVEFORMATEX ProcessLoopbackFormat() {
+    WAVEFORMATEX format{};
+    format.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+    format.nChannels = 2;
+    format.nSamplesPerSec = 48000;
+    format.wBitsPerSample = 32;
+    format.nBlockAlign = 8;
+    format.nAvgBytesPerSec = 48000 * 8;
+    return format;
+}
+
+// Слушает звук текущего плеера (process loopback) либо — как fallback —
+// общий микс устройства, пока плеер не сменится, устройство не пропадёт
 // или эквалайзер не перестанет быть нужен.
 void CaptureDefaultDevice(IMMDeviceEnumerator* enumerator) {
-    const auto device = DefaultDevice(enumerator);
-    winrt::com_ptr<IAudioClient> client;
-    if (!device ||
-        FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.put_void()))) {
-        return;
-    }
-    WAVEFORMATEX* format = nullptr;
-    if (FAILED(client->GetMixFormat(&format))) return;
+    const DWORD targetPid = g_targetPid.load();
 
-    const bool isFloat =
-        format->wBitsPerSample == 32 &&
-        (format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-         (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-          reinterpret_cast<WAVEFORMATEXTENSIBLE*>(format)->SubFormat.Data1 ==
-              WAVE_FORMAT_IEEE_FLOAT));
+    winrt::com_ptr<IAudioClient> client;
+    winrt::com_ptr<IAudioCaptureClient> capture;
+    WAVEFORMATEX processFormat{};
+    WAVEFORMATEX* format = nullptr;
+    std::wstring deviceId;
     SampleFormat sampleFormat = SampleFormat::Float32;
     bool supported = true;
-    if (isFloat) {
-        sampleFormat = SampleFormat::Float32;
-    } else if (format->wBitsPerSample == 16) {
-        sampleFormat = SampleFormat::Pcm16;
-    } else if (format->wBitsPerSample == 24) {
-        sampleFormat = SampleFormat::Pcm24;
-    } else if (format->wBitsPerSample == 32) {
-        sampleFormat = SampleFormat::Pcm32;
-    } else {
-        supported = false;
-        Wh_Log(L"Dynamic Pill: unsupported mix format %u-bit", format->wBitsPerSample);
-    }
-    const int channels = std::max<int>(1, format->nChannels);
-    const float sampleRate = static_cast<float>(format->nSamplesPerSec);
+    int channels = 2;
+    float sampleRate = 48000;
+    bool isProcess = false;
 
-    winrt::com_ptr<IAudioCaptureClient> capture;
-    const bool ready =
-        supported &&
-        SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-                                     1000000, 0, format, nullptr)) &&
-        SUCCEEDED(client->GetService(__uuidof(IAudioCaptureClient), capture.put_void())) &&
-        SUCCEEDED(client->Start());
-    CoTaskMemFree(format);
-    if (!ready) return;
+    // Две попытки: сначала процесс плеера, затем системный микс.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const bool wantProcess = attempt == 0 && targetPid != 0;
+        client.reset();
+        capture.reset();
+        format = nullptr;
+        supported = true;
+        isProcess = false;
+
+        if (wantProcess) {
+            client = ActivateProcessClient(targetPid);
+            if (!client) {
+                Wh_Log(L"Dynamic Pill: process loopback unavailable, using system mix");
+                continue;
+            }
+            processFormat = ProcessLoopbackFormat();
+            format = &processFormat;
+            isProcess = true;
+        } else {
+            const auto device = DefaultDevice(enumerator);
+            if (!device ||
+                FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                        client.put_void()))) {
+                return;
+            }
+            if (FAILED(client->GetMixFormat(&format))) return;
+            deviceId = DeviceId(device.get());
+        }
+
+        const bool isFloat =
+            format->wBitsPerSample == 32 &&
+            (format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+             (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+              reinterpret_cast<WAVEFORMATEXTENSIBLE*>(format)->SubFormat.Data1 ==
+                  WAVE_FORMAT_IEEE_FLOAT));
+        if (isFloat) {
+            sampleFormat = SampleFormat::Float32;
+        } else if (format->wBitsPerSample == 16) {
+            sampleFormat = SampleFormat::Pcm16;
+        } else if (format->wBitsPerSample == 24) {
+            sampleFormat = SampleFormat::Pcm24;
+        } else if (format->wBitsPerSample == 32) {
+            sampleFormat = SampleFormat::Pcm32;
+        } else {
+            supported = false;
+            Wh_Log(L"Dynamic Pill: unsupported mix format %u-bit", format->wBitsPerSample);
+        }
+        channels = std::max<int>(1, format->nChannels);
+        sampleRate = static_cast<float>(format->nSamplesPerSec);
+
+        const DWORD streamFlags =
+            AUDCLNT_STREAMFLAGS_LOOPBACK |
+            (isProcess ? AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                             AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+                       : 0);
+        HRESULT hr = supported ? client->Initialize(AUDCLNT_SHAREMODE_SHARED, streamFlags,
+                                                    1000000, 0, format, nullptr)
+                               : E_FAIL;
+        if (SUCCEEDED(hr)) {
+            hr = client->GetService(__uuidof(IAudioCaptureClient), capture.put_void());
+        }
+        if (SUCCEEDED(hr)) hr = client->Start();
+        if (!isProcess) CoTaskMemFree(format);
+        if (SUCCEEDED(hr)) break;
+
+        if (isProcess) {
+            Wh_Log(L"Dynamic Pill: process loopback init failed (0x%08lX), using system mix", hr);
+            continue;
+        }
+        return;
+    }
+    if (!capture) return;
 
     constexpr float kFreqs[kBars] = {80, 250, 800, 2500, 7000};
     Biquad filters[kBars];
     float peaks[kBars] = {};
     for (int b = 0; b < kBars; ++b) filters[b].Design(kFreqs[b], sampleRate);
 
-    const std::wstring deviceId = DeviceId(device.get());
     ULONGLONG lastCheck = GetTickCount64();
     int emptyTicks = 0;
 
@@ -383,7 +568,9 @@ void CaptureDefaultDevice(IMMDeviceEnumerator* enumerator) {
 
         if (GetTickCount64() - lastCheck > 2000) {
             lastCheck = GetTickCount64();
-            if (DeviceId(DefaultDevice(enumerator).get()) != deviceId) break;
+            // Плеер сменился — перезапускаемся на его новый процесс.
+            if (g_targetPid.load() != targetPid) break;
+            if (!isProcess && DeviceId(DefaultDevice(enumerator).get()) != deviceId) break;
         }
     }
     client->Stop();
@@ -555,6 +742,57 @@ bool RunCommands(GlobalSystemMediaTransportControlsSession const& session) {
     return !pending.empty();
 }
 
+// AUMID плеера → PID: у десктопных приложений это имя .exe,
+// у пакетных — имя семейства пакета (полное имя пакета = семейство + "_" + ...).
+DWORD FindProcessByAumid(const std::wstring& aumid) {
+    if (aumid.empty()) return 0;
+    std::wstring exe, packageFamily;
+    const size_t bang = aumid.find(L'!');
+    if (bang != std::wstring::npos) {
+        packageFamily = aumid.substr(0, bang);
+    } else {
+        exe = aumid.substr(aumid.find_last_of(L"\\/") + 1);
+    }
+
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return 0;
+    DWORD pid = 0;
+    PROCESSENTRY32W entry{sizeof(entry)};
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            if (!exe.empty()) {
+                if (_wcsicmp(entry.szExeFile, exe.c_str()) == 0) {
+                    pid = entry.th32ProcessID;
+                    break;
+                }
+            } else {
+                const HANDLE process =
+                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+                if (process) {
+                    UINT32 length = 0;
+                    if (GetPackageFullName(process, &length, nullptr) ==
+                        ERROR_INSUFFICIENT_BUFFER) {
+                        std::wstring fullName(length, L'\0');
+                        if (GetPackageFullName(process, &length, fullName.data()) ==
+                                ERROR_SUCCESS &&
+                            fullName.size() > packageFamily.size() &&
+                            _wcsnicmp(fullName.c_str(), packageFamily.c_str(),
+                                      packageFamily.size()) == 0 &&
+                            fullName[packageFamily.size()] == L'_') {
+                            pid = entry.th32ProcessID;
+                            CloseHandle(process);
+                            break;
+                        }
+                    }
+                    CloseHandle(process);
+                }
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return pid;
+}
+
 unsigned __stdcall MediaThread(void*) {
     bool inited = false;
     try {
@@ -564,6 +802,7 @@ unsigned __stdcall MediaThread(void*) {
         const HANDLE events[] = {g_stopEvent, g_commandEvent};
         Media state;  // собственная копия потока, g_media только публикуется
         std::wstring sessionId;
+        DWORD sessionPid = 0;  // PID процесса плеера текущей сессии, 0 — не найден
         int artRetries = 0;
         ULONGLONG missingSince = 0;
         bool idle = false;  // сессии нет: опрашиваем редко, а не каждые 500 мс
@@ -583,13 +822,16 @@ unsigned __stdcall MediaThread(void*) {
                         state = NextMedia(state);
                         artRetries = kArtRetries;
                         ClearCommands();  // команды старому плееру не нужны новому
+                        sessionPid = FindProcessByAumid(id);
                     }
+                    g_targetPid.store(g_playerOnly.load() ? sessionPid : 0);
                     // После команды выдерживаем 200 мс, чтобы плеер обновил
                     // состояние; если мод останавливают — выходим сразу.
                     if (RunCommands(session) && Signaled(g_stopEvent, 200)) break;
                     PollSession(session, state, artRetries);
                 } else {
                     ClearCommands();
+                    g_targetPid.store(0);
                     idle = true;
                     if (state.active) {
                         const ULONGLONG now = GetTickCount64();
@@ -761,12 +1003,12 @@ struct Fonts {
     std::unique_ptr<PrivateFontCollection> files;
     std::unique_ptr<Font> title, artist, time, cardTitle, cardText;
 
-    std::unique_ptr<FontFamily> Find(std::initializer_list<PCWSTR> names) const {
-        for (PCWSTR name : names) {
+    std::unique_ptr<FontFamily> Find(const std::vector<std::wstring>& names) const {
+        for (const std::wstring& name : names) {
             for (const FontCollection* source :
                  {static_cast<const FontCollection*>(nullptr),
                   static_cast<const FontCollection*>(files.get())}) {
-                auto family = std::make_unique<FontFamily>(name, source);
+                auto family = std::make_unique<FontFamily>(name.c_str(), source);
                 if (family->IsAvailable()) return family;
             }
         }
@@ -796,14 +1038,28 @@ struct Fonts {
         if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0)) {
             system = metrics.lfMessageFont.lfFaceName;
         }
-        // Сначала шрифты в духе Apple (SF Pro), затем ближайшие по характеру гротески.
-        const auto regular =
-            Find({L"SF Pro Text", L"SF Pro Display", L"SF Pro", L"Inter", L"Inter 18pt",
-                  L"Inter Variable", L"Segoe UI Variable Text", L"Segoe UI Variable", system,
-                  L"Segoe UI"});
-        const auto semibold =
-            Find({L"SF Pro Text Semibold", L"SF Pro Display Semibold", L"SF Pro Semibold",
-                  L"Inter SemiBold", L"Inter 18pt SemiBold", L"Segoe UI Semibold"});
+        // Сначала шрифт из настройки, затем ближайшие по характеру гротески.
+        std::vector<std::wstring> regularNames{L"Segoe UI Variable Text", L"Segoe UI Variable",
+                                               system, L"Segoe UI"};
+        std::vector<std::wstring> semiboldNames{L"Segoe UI Semibold"};
+        if (g_cfg.fontFamily.empty()) {
+            // Шрифт не выбран — вперёд идут шрифты в духе Apple (SF Pro).
+            regularNames.insert(regularNames.begin(),
+                                {L"SF Pro Text", L"SF Pro Display", L"SF Pro", L"Inter",
+                                 L"Inter 18pt", L"Inter Variable"});
+            semiboldNames.insert(semiboldNames.begin(),
+                                 {L"SF Pro Text Semibold", L"SF Pro Display Semibold",
+                                  L"SF Pro Semibold", L"Inter SemiBold",
+                                  L"Inter 18pt SemiBold"});
+        } else {
+            // Полужирная вариация семейства: «Inter» → «Inter SemiBold».
+            semiboldNames.insert(
+                semiboldNames.begin(),
+                {g_cfg.fontFamily + L" SemiBold", g_cfg.fontFamily + L" Semibold"});
+            regularNames.insert(regularNames.begin(), g_cfg.fontFamily);
+        }
+        const auto regular = Find(regularNames);
+        const auto semibold = Find(semiboldNames);
         const FontFamily* text = regular ? regular.get() : FontFamily::GenericSansSerif();
         const FontFamily* strong = semibold ? semibold.get() : text;
 
@@ -1032,8 +1288,8 @@ void DrawPlayPause(Graphics& g, float cx, float cy, bool playing, const Color& c
     g.TranslateTransform(cx, cy);
     g.ScaleTransform(scale, scale);
     if (playing) {
-        FillRound(g, RectF(-8, -10, 5.5f, 20), 1.8f, color);
-        FillRound(g, RectF(2.5f, -10, 5.5f, 20), 1.8f, color);
+        FillRound(g, RectF(-9, -12, 7, 24), 0.8f, color);
+        FillRound(g, RectF(2, -12, 7, 24), 0.8f, color);
     } else {
         const PointF triangle[] = {PointF(-6, -10), PointF(10, 0), PointF(-6, 10)};
         SolidBrush brush(color);
@@ -1044,6 +1300,136 @@ void DrawPlayPause(Graphics& g, float cx, float cy, bool playing, const Color& c
     }
     g.Restore(state);
 }
+
+// ─── Окно-подложка с размытием (Windows 11) ─────────────────────────────────
+
+// DWMWA_SYSTEMBACKDROP_TYPE появился в Windows 11 22H2 (build 22621);
+// в старых SDK этих значений нет.
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE static_cast<DWM_WINDOWATTRIBUTE>(20)
+#endif
+#ifndef DWMWA_SYSTEMBACKDROP_TYPE
+#define DWMWA_SYSTEMBACKDROP_TYPE static_cast<DWM_WINDOWATTRIBUTE>(38)
+#endif
+constexpr DWORD kBackdropAcrylic = 3;  // DWMSBT_TRANSIENTWINDOW: тёмный акрил
+
+// Слойное окно островка несёт поэлементную прозрачность, и DWM игнорирует
+// системную подложку на таких окнах. Поэтому блюр живёт в отдельном обычном
+// окне сразу за островком: оно скруглено регионом по форме пилюли и показывает
+// сквозь неё прозрачную часть кадра.
+class BlurWindow {
+public:
+    bool Create() {
+        if (!Supported()) return false;
+
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = WndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"DynamicPillBlur";
+        // Класс мог остаться от предыдущей загрузки мода с чужим WndProc —
+        // снимаем регистрацию и регистрируем заново.
+        if (!RegisterClassExW(&wc)) {
+            if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS ||
+                !UnregisterClassW(wc.lpszClassName, wc.hInstance) ||
+                !RegisterClassExW(&wc)) {
+                return false;
+            }
+        }
+
+        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                L"DynamicPillBlur", L"", WS_POPUP | WS_CAPTION, 0, 0, 1, 1,
+                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!hwnd_) return false;
+
+        const DWORD noShadow = DWMNCRP_DISABLED;
+        const DWORD acrylic = kBackdropAcrylic;
+        const BOOL dark = TRUE;
+        DwmSetWindowAttribute(hwnd_, DWMWA_NCRENDERING_POLICY, &noShadow, sizeof(noShadow));
+        DwmSetWindowAttribute(hwnd_, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic, sizeof(acrylic));
+        DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+        return true;
+    }
+
+    // window — экранный прямоугольник окна, region — прямоугольник островка
+    // в координатах окна (скругляем именно его).
+    void Update(HWND behind, bool visible, const RECT& window, const RECT& region,
+                int radius) {
+        if (!hwnd_) return;
+        if (!visible) {
+            if (shown_) {
+                ShowWindow(hwnd_, SW_HIDE);
+                shown_ = false;
+            }
+            return;
+        }
+        const HRGN rgn =
+            CreateRoundRectRgn(region.left, region.top, region.right + 1, region.bottom + 1,
+                               radius, radius);
+        SetWindowRgn(hwnd_, rgn, TRUE);  // после вызова регионом владеет система
+        if (!shown_) {
+            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+            shown_ = true;
+            // После показа: активное состояние и пересчёт кадра — без этого
+            // DWM может не применить подложку.
+            SendMessage(hwnd_, WM_NCACTIVATE, TRUE, 0);
+            SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                             SWP_FRAMECHANGED);
+        }
+        // Каждый кадр подтверждаем место под островком — он выше в z-порядке.
+        SetWindowPos(hwnd_, behind, window.left, window.top, window.right - window.left,
+                     window.bottom - window.top, SWP_NOACTIVATE);
+    }
+
+    void Raise(HWND behind) {
+        if (!hwnd_ || !shown_) return;
+        SetWindowPos(hwnd_, behind, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    bool Available() const { return hwnd_ != nullptr; }
+
+    void Destroy() {
+        if (hwnd_) {
+            DestroyWindow(hwnd_);
+            hwnd_ = nullptr;
+        }
+        shown_ = false;
+        UnregisterClassW(L"DynamicPillBlur", GetModuleHandleW(nullptr));
+    }
+
+private:
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        // Кадр окна сводим к клиентской области — остаётся только скругление DWM.
+        if (msg == WM_NCCALCSIZE && wParam) return 0;
+        // DWM гасит подложку у «неактивных» окон — держим активное состояние,
+        // хотя окно и не получает фокус (WS_EX_NOACTIVATE).
+        if (msg == WM_NCACTIVATE) return DefWindowProcW(hwnd, msg, TRUE, lParam);
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    static bool Supported() {
+        static const bool supported = [] {
+            // Пользовательская версия структуры RtlGetVersion — раскладка та же.
+            struct OsVersionInfo {
+                ULONG size;
+                ULONG major, minor, build, platform;
+                WCHAR csd[128];
+            };
+            using RtlGetVersionFn = LONG(WINAPI*)(OsVersionInfo*);
+            const auto rtlGetVersion = reinterpret_cast<RtlGetVersionFn>(
+                GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+            if (!rtlGetVersion) return false;
+            OsVersionInfo info{};
+            info.size = sizeof(info);
+            return rtlGetVersion(&info) == 0 && info.build >= 22621;  // Windows 11 22H2
+        }();
+        return supported;
+    }
+
+    HWND hwnd_ = nullptr;
+    bool shown_ = false;
+};
 
 // ─── Интерфейс ──────────────────────────────────────────────────────────────
 
@@ -1087,6 +1473,7 @@ public:
             // Исключение не должно дойти до потока — это уронило бы Проводник.
             Wh_Log(L"Dynamic Pill: UI run failed");
             g_hwnd = nullptr;
+            blur_.Destroy();
             if (hwnd_) {
                 DestroyWindow(hwnd_);
                 hwnd_ = nullptr;
@@ -1105,10 +1492,15 @@ public:
 
 private:
     HWND hwnd_ = nullptr;
+    BlurWindow blur_;
+    bool blurActive_ = false;  // блюр реально работает (настройка + Windows 11)
     Fonts fonts_;
     Spring width_{0, 0, 0, 0.05f}, height_{0, 0, 0, 0.05f}, expand_;
     bool expanded_ = false, hover_ = false, hidden_ = false, dirty_ = true, wasDown_ = false;
-    bool pressed_ = false;  // левая кнопка нажата именно над островком
+    bool pressed_ = false;   // левая кнопка нажата именно над островком
+    bool dragging_ = false;  // идёт перемотка: мышь сжата над шкалой прогресса
+    double dragTarget_ = 0;  // позиция под курсором, с
+    ULONGLONG lastSeekAt_ = 0;  // когда отправляли последний Seek при перетаскивании
     Zone hoverZone_ = Zone::None;
 
     // Плавная подсветка кнопок: prev, play, next. 0..1, сглаживается по времени.
@@ -1154,14 +1546,14 @@ private:
         unsigned trackId = 0, artVersion = 0, fontVersion = 0;
         int artSize = 0, left = 0, width = 0, height = 0;
         float scale = 0;
-        bool active = false, playing = false, border = false, hours = false;
+        bool active = false, playing = false, border = false, hours = false, blurOn = false;
 
         bool operator==(const CacheKey& other) const {
             return trackId == other.trackId && artVersion == other.artVersion &&
                    fontVersion == other.fontVersion && artSize == other.artSize &&
                    left == other.left && width == other.width && height == other.height &&
                    scale == other.scale && active == other.active && playing == other.playing &&
-                   border == other.border && hours == other.hours;
+                   border == other.border && hours == other.hours && blurOn == other.blurOn;
         }
     };
     std::unique_ptr<Bitmap> cache_;
@@ -1224,7 +1616,11 @@ private:
         RefreshScreenMetrics();
         scale_ = GetDpiForWindow(hwnd_) / 96.0f;
         // Настройки могли смениться до создания окна — применяем их сейчас.
-        if (g_settingsDirty.exchange(false)) LoadSettings();
+        if (g_settingsDirty.exchange(false)) {
+            LoadSettings();
+            fonts_.Load();
+            ++fontVersion_;
+        }
         ResetSprings();
         g_hwnd = hwnd_;
         saverNotify_ = RegisterPowerSettingNotification(hwnd_, &kGuidPowerSaving,
@@ -1237,12 +1633,14 @@ private:
                             VK_F8)) {
             Wh_Log(L"Dynamic Pill: test hotkey unavailable, middle-click the island instead");
         }
+        blur_.Create();
         ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
         try {
             Loop();
         } catch (...) {
             Wh_Log(L"Dynamic Pill: UI loop failed");
         }
+        blur_.Destroy();
         g_hwnd = nullptr;
         ResetEvent(g_audioEvent);
         UnregisterHotKey(hwnd_, kHotkeyTest);
@@ -1295,6 +1693,7 @@ private:
 
     void SetExpanded(bool expanded) {
         if (Notifying()) return;
+        dragging_ = false;
         expanded_ = expanded;
         hoverZone_ = Zone::None;
         UpdateTargets();
@@ -1307,6 +1706,7 @@ private:
         notificationUntil_ = notificationStart_ + kNotificationMs;
         expanded_ = false;
         hover_ = false;
+        dragging_ = false;
         hoverZone_ = Zone::None;
         UpdateTargets();
     }
@@ -1424,6 +1824,7 @@ private:
         key.playing = media.playing;
         key.border = g_cfg.border;
         key.hours = media.duration >= 3600;  // влияет только на раскладку шкалы
+        key.blurOn = blurActive_;
         return key;
     }
 
@@ -1791,11 +2192,14 @@ private:
                         : std::fmax(0.0f, std::fmin(pill.Height / 2, 48.0f) -
                                               (mediaShown_ ? 2.0f * compactAlpha : 0.0f));
 
+        blurActive_ = g_cfg.blur && blur_.Available();
+
         // Статику кэшируем только в полностью раскрытом и неподвижном виде:
         // анимация раскрытия, hover и анимации значков меняют кадр целиком.
+        // С блюром прозрачный фон не кэшируется: под ним должно быть живое размытие.
         const bool cacheable = expanded_ && !Notifying() && expand_.Settled() && !hover_ &&
                                hoverZone_ == Zone::None && !playTransitionStart_ &&
-                               !skipStart_ && GlowIdle();
+                               !skipStart_ && GlowIdle() && !(blurActive_ && media.active);
         const CacheKey key = BuildCacheKey(media, left, visible);
         const bool useCache = cacheable && cacheValid_ && key == cacheKey_;
 
@@ -1849,7 +2253,10 @@ private:
                     g.FillPath(&shadowBrush, &path);
                 }
             }
-            FillRound(g, pill, radius, Color(255, 0, 0, 0));
+            // С блюром фон пилюли прозрачный — сквозь него видно подложку.
+            const Color bodyFill = (blurActive_ && !Notifying()) ? Color(150, 8, 8, 10)
+                                                                : Color(255, 0, 0, 0);
+            FillRound(g, pill, radius, bodyFill);
 
             g.SetClip(&body);
             if (mediaShown_ && compactAlpha > 0) DrawCompact(g, pill, compactAlpha);
@@ -1893,6 +2300,16 @@ private:
         UpdateLayeredWindow(hwnd_, nullptr, &destination, &visible, dc_, &source, 0, &blend,
                             ULW_ALPHA);
         originX_ = left;
+
+        // Подложка блюра повторяет форму островка в координатах окна.
+        RECT blurRegion{static_cast<LONG>(std::lround(pill.X * scale_)) - left,
+                        static_cast<LONG>(std::lround(pill.Y * scale_)),
+                        static_cast<LONG>(std::lround(pill.GetRight() * scale_)) - left,
+                        static_cast<LONG>(std::lround(pill.GetBottom() * scale_))};
+        RECT blurWindow{destination.x, destination.y, destination.x + visible.cx,
+                        destination.y + visible.cy};
+        const int blurRadius = static_cast<int>(std::lround(radius * scale_));
+        blur_.Update(hwnd_, blurActive_ && !Notifying(), blurWindow, blurRegion, blurRadius);
         dirty_ = false;
     }
 
@@ -1905,6 +2322,33 @@ private:
             g_commands.push_back({command, seekTarget});
         }
         SetEvent(g_commandEvent);
+    }
+
+    // Обновляет цель перемотки и оптимистичное состояние под курсором.
+    // Мьютексы g_mediaMutex и g_commandMutex не вкладываются друг в друга.
+    void UpdateDrag(const PointF& pt) {
+        double target;
+        {
+            std::lock_guard<std::mutex> lock(g_mediaMutex);
+            const Layout l = CurrentLayout(g_media.duration);
+            target = Clamp01((pt.X - l.track.X) / l.track.Width) * g_media.duration;
+            g_media.position = target;
+            g_media.stamp = GetTickCount64();
+        }
+        dragTarget_ = target;
+        dirty_ = true;
+        const ULONGLONG now = GetTickCount64();
+        if (now - lastSeekAt_ >= 400) {  // не заваливаем плеер запросами
+            lastSeekAt_ = now;
+            Send(Command::Seek, target);
+        }
+    }
+
+    void FinishDrag() {
+        dragging_ = false;
+        lastSeekAt_ = 0;
+        Send(Command::Seek, dragTarget_);  // финальный точный seek
+        dirty_ = true;
     }
 
     void OnClick(const PointF& pt) {
@@ -1965,16 +2409,20 @@ private:
     }
 
     void OnMouseMove(const PointF& pt) {
-        const bool inside = HitRect().Contains(pt);
-        Zone zone = Zone::None;
-        if (expanded_) {
-            std::lock_guard<std::mutex> lock(g_mediaMutex);
-            zone = CurrentLayout(g_media.duration).HitTest(pt);
-        }
-        if (inside != hover_ || zone != hoverZone_) {
-            hover_ = inside;
-            hoverZone_ = zone;
-            UpdateTargets();
+        if (dragging_) {
+            UpdateDrag(pt);
+        } else {
+            const bool inside = HitRect().Contains(pt);
+            Zone zone = Zone::None;
+            if (expanded_) {
+                std::lock_guard<std::mutex> lock(g_mediaMutex);
+                zone = CurrentLayout(g_media.duration).HitTest(pt);
+            }
+            if (inside != hover_ || zone != hoverZone_) {
+                hover_ = inside;
+                hoverZone_ = zone;
+                UpdateTargets();
+            }
         }
         TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd_, 0};
         TrackMouseEvent(&track);
@@ -1988,16 +2436,38 @@ private:
                 // Клик засчитывается, только если и нажатие, и отпускание были над островком.
                 pressed_ = true;
                 SetCapture(hwnd_);
+                // Нажатие на шкалу прогресса сразу начинает перемотку.
+                if (!Notifying() && expanded_) {
+                    const PointF pt = ToCanvas(lParam);
+                    bool onTrack = false;
+                    {
+                        std::lock_guard<std::mutex> lock(g_mediaMutex);
+                        onTrack = g_media.active && g_media.canSeek && g_media.duration > 0 &&
+                                  CurrentLayout(g_media.duration).HitTest(pt) == Zone::Track;
+                    }
+                    if (onTrack) {
+                        dragging_ = true;
+                        // Ближайший seek — только через паузу троттлинга или по отпусканию.
+                        lastSeekAt_ = GetTickCount64();
+                        UpdateDrag(pt);
+                    }
+                }
                 return 0;
             case WM_LBUTTONUP: {
                 const bool wasPressed = pressed_;
+                const bool wasDragging = dragging_;
                 pressed_ = false;
                 if (GetCapture() == hwnd_) ReleaseCapture();
-                if (wasPressed) OnClick(ToCanvas(lParam));
+                if (wasDragging) {
+                    FinishDrag();  // перемотка завершается точным seek
+                } else if (wasPressed) {
+                    OnClick(ToCanvas(lParam));
+                }
                 return 0;
             }
             case WM_CAPTURECHANGED:
                 pressed_ = false;
+                dragging_ = false;  // захват потерян — перемотку прерываем
                 return 0;
             case WM_MBUTTONUP:
                 // Тест — только по самому островку, а не по прозрачному полю вокруг.
@@ -2037,7 +2507,10 @@ private:
                 g_settingsDirty = false;
                 LoadSettings();
                 ResetSprings();
+                fonts_.Load();
+                ++fontVersion_;  // шрифт мог смениться
                 cacheValid_ = false;
+                dirty_ = true;
                 return 0;
             case WM_SETTINGCHANGE:
                 // Это сообщение приходит часто; шрифты перечитываем только когда нужно.
@@ -2103,6 +2576,7 @@ private:
             hover_ = false;
             pressed_ = false;
             ShowWindow(hwnd_, SW_HIDE);
+            blur_.Update(hwnd_, false, RECT{}, RECT{}, 0);
             ResetEvent(g_audioEvent);
             for (float& level : levels_) level = 0;
             // Освобождаем буферы; при возврате они создаются заново.
@@ -2148,6 +2622,7 @@ private:
             lastTopmost_ = now;
             SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            blur_.Raise(hwnd_);  // подложка снова сразу под островком
         }
     }
 
