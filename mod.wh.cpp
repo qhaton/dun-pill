@@ -5,7 +5,7 @@
 // @version         2.7.0
 // @author          qhaton
 // @include         explorer.exe
-// @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject -ldwmapi
+// @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -23,7 +23,7 @@
 - **Прогресс:** нажмите на шкалу или перетащите ползунок, чтобы перемотать трек.
 - **Аудиореактивность:** эквалайзер реагирует на звук текущего плеера, а не на весь системный микс.
 - **Уведомления:** подключение питания, энергосбережение и Bluetooth-устройства.
-- **Настройка внешнего вида:** размеры, положение, обводка, шрифт и блюр фона (Windows 11 22H2+).
+- **Настройка внешнего вида:** размеры, положение, обводка и шрифт.
 
 ## Управление
 
@@ -69,9 +69,6 @@
 - fontFamily: Inter
   $name: Шрифт
   $description: Семейство шрифта (например Inter, SF Pro Text, Segoe UI). Шрифт должен быть установлен.
-- blurBackground: false
-  $name: Блюр фона (Windows 11 22H2+)
-  $description: Акриловое размытие под островком. Требует Windows 11 22H2 или новее, иначе отключается.
 - equalizerOnlyPlayer: true
   $name: Эквалайзер только для текущего плеера
   $description: Полосы реагируют лишь на звук приложения, играющего трек. Если процесс определить не удалось — используется весь системный звук.
@@ -112,7 +109,6 @@ struct AUDIOCLIENT_ACTIVATION_PARAMS {
 #include <mmreg.h>
 #include <process.h>
 #include <appmodel.h>
-#include <dwmapi.h>
 #include <tlhelp32.h>
 
 #include <winrt/base.h>
@@ -187,7 +183,7 @@ struct CommandRequest {
 
 struct Settings {
     float compactW, compactH, top, expandedW, expandedH;
-    bool border, hideFullscreen, blur, playerOnly;
+    bool border, hideFullscreen, playerOnly;
     std::wstring fontFamily;
 } g_cfg;  // после запуска потоков меняется только в потоке интерфейса
 
@@ -252,7 +248,6 @@ void LoadSettings() {
     g_cfg.top = static_cast<float>(std::clamp(Wh_GetIntSetting(L"topOffset"), 0, 200));
     g_cfg.border = Wh_GetIntSetting(L"showBorder") != 0;
     g_cfg.hideFullscreen = Wh_GetIntSetting(L"hideInFullscreen") != 0;
-    g_cfg.blur = Wh_GetIntSetting(L"blurBackground") != 0;
     g_cfg.playerOnly = Wh_GetIntSetting(L"equalizerOnlyPlayer") != 0;
     g_cfg.fontFamily = Wh_GetStringSetting(L"fontFamily");
     g_playerOnly.store(g_cfg.playerOnly);
@@ -1325,137 +1320,6 @@ void DrawPlayPause(Graphics& g, float cx, float cy, bool playing, const Color& c
     g.Restore(state);
 }
 
-// ─── Окно-подложка с размытием (Windows 11) ─────────────────────────────────
-
-// DWMWA_SYSTEMBACKDROP_TYPE появился в Windows 11 22H2 (build 22621);
-// в старых SDK этих значений нет. DwmSetWindowAttribute принимает DWORD,
-// поэтому достаточно числовых констант.
-#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
-#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
-#endif
-#ifndef DWMWA_SYSTEMBACKDROP_TYPE
-#define DWMWA_SYSTEMBACKDROP_TYPE 38
-#endif
-constexpr DWORD kBackdropAcrylic = 3;  // DWMSBT_TRANSIENTWINDOW: тёмный акрил
-
-// Слойное окно островка несёт поэлементную прозрачность, и DWM игнорирует
-// системную подложку на таких окнах. Поэтому блюр живёт в отдельном обычном
-// окне сразу за островком: оно скруглено регионом по форме пилюли и показывает
-// сквозь неё прозрачную часть кадра.
-class BlurWindow {
-public:
-    bool Create() {
-        if (!Supported()) return false;
-
-        WNDCLASSEXW wc{sizeof(wc)};
-        wc.lpfnWndProc = WndProc;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.lpszClassName = L"DynamicPillBlur";
-        // Класс мог остаться от предыдущей загрузки мода с чужим WndProc —
-        // снимаем регистрацию и регистрируем заново.
-        if (!RegisterClassExW(&wc)) {
-            if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS ||
-                !UnregisterClassW(wc.lpszClassName, wc.hInstance) ||
-                !RegisterClassExW(&wc)) {
-                return false;
-            }
-        }
-
-        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                L"DynamicPillBlur", L"", WS_POPUP | WS_CAPTION, 0, 0, 1, 1,
-                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-        if (!hwnd_) return false;
-
-        const DWORD noShadow = DWMNCRP_DISABLED;
-        const DWORD acrylic = kBackdropAcrylic;
-        const BOOL dark = TRUE;
-        DwmSetWindowAttribute(hwnd_, DWMWA_NCRENDERING_POLICY, &noShadow, sizeof(noShadow));
-        DwmSetWindowAttribute(hwnd_, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic, sizeof(acrylic));
-        DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-        return true;
-    }
-
-    // window — экранный прямоугольник окна, region — прямоугольник островка
-    // в координатах окна (скругляем именно его).
-    void Update(HWND behind, bool visible, const RECT& window, const RECT& region,
-                int radius) {
-        if (!hwnd_) return;
-        if (!visible) {
-            if (shown_) {
-                ShowWindow(hwnd_, SW_HIDE);
-                shown_ = false;
-            }
-            return;
-        }
-        const HRGN rgn =
-            CreateRoundRectRgn(region.left, region.top, region.right + 1, region.bottom + 1,
-                               radius, radius);
-        SetWindowRgn(hwnd_, rgn, TRUE);  // после вызова регионом владеет система
-        if (!shown_) {
-            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-            shown_ = true;
-            // После показа: активное состояние и пересчёт кадра — без этого
-            // DWM может не применить подложку.
-            SendMessage(hwnd_, WM_NCACTIVATE, TRUE, 0);
-            SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
-                             SWP_FRAMECHANGED);
-        }
-        // Каждый кадр подтверждаем место под островком — он выше в z-порядке.
-        SetWindowPos(hwnd_, behind, window.left, window.top, window.right - window.left,
-                     window.bottom - window.top, SWP_NOACTIVATE);
-    }
-
-    void Raise(HWND behind) {
-        if (!hwnd_ || !shown_) return;
-        SetWindowPos(hwnd_, behind, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    }
-
-    bool Available() const { return hwnd_ != nullptr; }
-
-    void Destroy() {
-        if (hwnd_) {
-            DestroyWindow(hwnd_);
-            hwnd_ = nullptr;
-        }
-        shown_ = false;
-        UnregisterClassW(L"DynamicPillBlur", GetModuleHandleW(nullptr));
-    }
-
-private:
-    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-        // Кадр окна сводим к клиентской области — остаётся только скругление DWM.
-        if (msg == WM_NCCALCSIZE && wParam) return 0;
-        // DWM гасит подложку у «неактивных» окон — держим активное состояние,
-        // хотя окно и не получает фокус (WS_EX_NOACTIVATE).
-        if (msg == WM_NCACTIVATE) return DefWindowProcW(hwnd, msg, TRUE, lParam);
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
-    }
-
-    static bool Supported() {
-        static const bool supported = [] {
-            // Пользовательская версия структуры RtlGetVersion — раскладка та же.
-            struct OsVersionInfo {
-                ULONG size;
-                ULONG major, minor, build, platform;
-                WCHAR csd[128];
-            };
-            using RtlGetVersionFn = LONG(WINAPI*)(OsVersionInfo*);
-            const auto rtlGetVersion = reinterpret_cast<RtlGetVersionFn>(
-                GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
-            if (!rtlGetVersion) return false;
-            OsVersionInfo info{};
-            info.size = sizeof(info);
-            return rtlGetVersion(&info) == 0 && info.build >= 22621;  // Windows 11 22H2
-        }();
-        return supported;
-    }
-
-    HWND hwnd_ = nullptr;
-    bool shown_ = false;
-};
-
 // ─── Интерфейс ──────────────────────────────────────────────────────────────
 
 class Island {
@@ -1498,7 +1362,6 @@ public:
             // Исключение не должно дойти до потока — это уронило бы Проводник.
             Wh_Log(L"Dynamic Pill: UI run failed");
             g_hwnd = nullptr;
-            blur_.Destroy();
             if (hwnd_) {
                 DestroyWindow(hwnd_);
                 hwnd_ = nullptr;
@@ -1517,8 +1380,6 @@ public:
 
 private:
     HWND hwnd_ = nullptr;
-    BlurWindow blur_;
-    bool blurActive_ = false;  // блюр реально работает (настройка + Windows 11)
     Fonts fonts_;
     Spring width_{0, 0, 0, 0.05f}, height_{0, 0, 0, 0.05f}, expand_;
     bool expanded_ = false, hover_ = false, hidden_ = false, dirty_ = true, wasDown_ = false;
@@ -1571,14 +1432,14 @@ private:
         unsigned trackId = 0, artVersion = 0, fontVersion = 0;
         int artSize = 0, left = 0, width = 0, height = 0;
         float scale = 0;
-        bool active = false, playing = false, border = false, hours = false, blurOn = false;
+        bool active = false, playing = false, border = false, hours = false;
 
         bool operator==(const CacheKey& other) const {
             return trackId == other.trackId && artVersion == other.artVersion &&
                    fontVersion == other.fontVersion && artSize == other.artSize &&
                    left == other.left && width == other.width && height == other.height &&
                    scale == other.scale && active == other.active && playing == other.playing &&
-                   border == other.border && hours == other.hours && blurOn == other.blurOn;
+                   border == other.border && hours == other.hours;
         }
     };
     std::unique_ptr<Bitmap> cache_;
@@ -1658,14 +1519,12 @@ private:
                             VK_F8)) {
             Wh_Log(L"Dynamic Pill: test hotkey unavailable, middle-click the island instead");
         }
-        blur_.Create();
         ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
         try {
             Loop();
         } catch (...) {
             Wh_Log(L"Dynamic Pill: UI loop failed");
         }
-        blur_.Destroy();
         g_hwnd = nullptr;
         ResetEvent(g_audioEvent);
         UnregisterHotKey(hwnd_, kHotkeyTest);
@@ -1849,7 +1708,6 @@ private:
         key.playing = media.playing;
         key.border = g_cfg.border;
         key.hours = media.duration >= 3600;  // влияет только на раскладку шкалы
-        key.blurOn = blurActive_;
         return key;
     }
 
@@ -2217,14 +2075,11 @@ private:
                         : std::fmax(0.0f, std::fmin(pill.Height / 2, 48.0f) -
                                               (mediaShown_ ? 2.0f * compactAlpha : 0.0f));
 
-        blurActive_ = g_cfg.blur && blur_.Available();
-
         // Статику кэшируем только в полностью раскрытом и неподвижном виде:
         // анимация раскрытия, hover и анимации значков меняют кадр целиком.
-        // С блюром прозрачный фон не кэшируется: под ним должно быть живое размытие.
         const bool cacheable = expanded_ && !Notifying() && expand_.Settled() && !hover_ &&
                                hoverZone_ == Zone::None && !playTransitionStart_ &&
-                               !skipStart_ && GlowIdle() && !(blurActive_ && media.active);
+                               !skipStart_ && GlowIdle();
         const CacheKey key = BuildCacheKey(media, left, visible);
         const bool useCache = cacheable && cacheValid_ && key == cacheKey_;
 
@@ -2278,10 +2133,7 @@ private:
                     g.FillPath(&shadowBrush, &path);
                 }
             }
-            // С блюром фон пилюли прозрачный — сквозь него видно подложку.
-            const Color bodyFill = (blurActive_ && !Notifying()) ? Color(150, 8, 8, 10)
-                                                                : Color(255, 0, 0, 0);
-            FillRound(g, pill, radius, bodyFill);
+            FillRound(g, pill, radius, Color(255, 0, 0, 0));
 
             g.SetClip(&body);
             if (mediaShown_ && compactAlpha > 0) DrawCompact(g, pill, compactAlpha);
@@ -2325,16 +2177,6 @@ private:
         UpdateLayeredWindow(hwnd_, nullptr, &destination, &visible, dc_, &source, 0, &blend,
                             ULW_ALPHA);
         originX_ = left;
-
-        // Подложка блюра повторяет форму островка в координатах окна.
-        RECT blurRegion{static_cast<LONG>(std::lround(pill.X * scale_)) - left,
-                        static_cast<LONG>(std::lround(pill.Y * scale_)),
-                        static_cast<LONG>(std::lround(pill.GetRight() * scale_)) - left,
-                        static_cast<LONG>(std::lround(pill.GetBottom() * scale_))};
-        RECT blurWindow{destination.x, destination.y, destination.x + visible.cx,
-                        destination.y + visible.cy};
-        const int blurRadius = static_cast<int>(std::lround(radius * scale_));
-        blur_.Update(hwnd_, blurActive_ && !Notifying(), blurWindow, blurRegion, blurRadius);
         dirty_ = false;
     }
 
@@ -2601,7 +2443,6 @@ private:
             hover_ = false;
             pressed_ = false;
             ShowWindow(hwnd_, SW_HIDE);
-            blur_.Update(hwnd_, false, RECT{}, RECT{}, 0);
             ResetEvent(g_audioEvent);
             for (float& level : levels_) level = 0;
             // Освобождаем буферы; при возврате они создаются заново.
@@ -2647,7 +2488,6 @@ private:
             lastTopmost_ = now;
             SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            blur_.Raise(hwnd_);  // подложка снова сразу под островком
         }
     }
 
