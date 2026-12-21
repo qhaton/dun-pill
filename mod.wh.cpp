@@ -5,7 +5,7 @@
 // @version         2.7.0
 // @author          qhaton
 // @include         explorer.exe
-// @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject -ldwmapi
+// @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject -ldwmapi -laudioclient
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
