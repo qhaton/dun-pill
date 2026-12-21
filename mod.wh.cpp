@@ -2,7 +2,7 @@
 // @id              dynamic-pill-overlay
 // @name            DynamicPill
 // @description     Минималистичный музыкальный островок в стиле Apple для Windows: управление воспроизведением, обложка альбома, аудиоэквалайзер и системные уведомления.
-// @version         2.5.1
+// @version         2.6.0
 // @author          qhaton
 // @include         explorer.exe
 // @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject
@@ -28,15 +28,17 @@
 ## Управление
 
 - Нажмите на островок, чтобы раскрыть или свернуть плеер.
+- Наведите курсор на шкалу прогресса — появится ползунок перемотки.
 - Нажмите на шкалу прогресса в раскрытом плеере, чтобы перемотать трек.
 - Нажатие вне плеера сворачивает его.
-- Средняя кнопка мыши или Ctrl+Alt+F8 (запасной вариант Ctrl+Shift+F8) показывают тестовое уведомление.
+- Средняя кнопка мыши по островку или Ctrl+Alt+F8 (запасной вариант Ctrl+Shift+F8) показывают тестовое уведомление.
 
 ## Примечания
 
 - Для обложек и информации о треке приложение-плеер должно поддерживать медиасессию Windows.
+- На нескольких мониторах островок показывается сверху того монитора, где находится курсор.
 - Пока островок скрыт из-за полноэкранного приложения, опрос плеера, захват звука и отрисовка остановлены.
-- Используется шрифт **Inter**, если он установлен; иначе системный.
+- Используется шрифт **SF Pro** или **Inter**, если они установлены; иначе системный.
 - Эквалайзер только анализирует системный звук и не меняет его.
 */
 // ==/WindhawkModReadme==
@@ -115,7 +117,7 @@ using namespace winrt::Windows::Storage::Streams;
 namespace {
 
 constexpr float kPi = 3.14159265f;
-constexpr float kPad = 28.0f;  // поле вокруг островка под тень и пружину
+constexpr float kPad = 36.0f;  // поле вокруг островка под тень и пружину
 constexpr int kBars = 5;
 
 constexpr UINT kMsgRefresh = WM_APP + 1;
@@ -132,7 +134,7 @@ constexpr ULONGLONG kPlayIconMs = 320;
 constexpr ULONGLONG kSkipIconMs = 210;
 constexpr ULONGLONG kFullscreenCheckMs = 1000;
 constexpr float kGlowSpeed = 14.0f;  // сглаживание подсветки кнопок, 1/с
-constexpr int kArtRetries = 8;  // обложка часто приходит позже названия
+constexpr int kArtRetries = 16;  // обложка часто приходит позже названия (16 × 500 мс)
 
 // GUID_POWER_SAVING_STATUS и GUID_ACDC_POWER_SOURCE
 constexpr GUID kGuidPowerSaving =
@@ -184,6 +186,7 @@ HANDLE g_instanceMutex, g_stopEvent, g_commandEvent, g_audioEvent;
 HANDLE g_threads[4];
 std::atomic<HWND> g_hwnd{nullptr};
 std::atomic<bool> g_suspended{false};  // островок скрыт: фоновая работа на паузе
+std::atomic<bool> g_settingsDirty{false};  // настройки смен до создания окна
 std::array<std::atomic<float>, kBars> g_levels{};
 
 float Clamp01(float v) { return std::fmax(0.0f, std::fmin(1.0f, v)); }
@@ -388,8 +391,10 @@ void CaptureDefaultDevice(IMMDeviceEnumerator* enumerator) {
 }
 
 unsigned __stdcall AudioThread(void*) {
-    winrt::init_apartment(winrt::apartment_type::multi_threaded);
-    {
+    bool inited = false;
+    try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        inited = true;
         winrt::com_ptr<IMMDeviceEnumerator> enumerator;
         if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                        __uuidof(IMMDeviceEnumerator), enumerator.put_void()))) {
@@ -401,8 +406,10 @@ unsigned __stdcall AudioThread(void*) {
                 if (Signaled(g_stopEvent, Signaled(g_audioEvent) ? 1000 : 0)) break;
             }
         }
+    } catch (...) {
+        Wh_Log(L"Dynamic Pill: audio thread failed");
     }
-    winrt::uninit_apartment();
+    if (inited) winrt::uninit_apartment();
     return 0;
 }
 
@@ -421,11 +428,15 @@ auto GetWithTimeout(Op const& op, std::chrono::seconds timeout = std::chrono::se
 
 ArtBytes ReadThumbnail(IRandomAccessStreamReference const& ref) {
     if (!ref) return nullptr;
-    auto stream = GetWithTimeout(ref.OpenReadAsync());
+    // Обложка не должна надолго останавливать опрос плеера — таймаут короче,
+    // чем у остальных WinRT-ожиданий.
+    constexpr auto kArtTimeout = std::chrono::seconds(2);
+    auto stream = GetWithTimeout(ref.OpenReadAsync(), kArtTimeout);
     const uint64_t size64 = stream.Size();
     if (size64 == 0 || size64 > 8 * 1024 * 1024) return nullptr;
     const auto size = static_cast<uint32_t>(size64);
-    auto buffer = GetWithTimeout(stream.ReadAsync(Buffer(size), size, InputStreamOptions::None));
+    auto buffer = GetWithTimeout(stream.ReadAsync(Buffer(size), size, InputStreamOptions::None),
+                                 kArtTimeout);
     if (buffer.Length() == 0) return nullptr;
     auto bytes = std::make_shared<std::vector<BYTE>>(buffer.Length());
     DataReader::FromBuffer(buffer).ReadBytes(*bytes);
@@ -483,6 +494,9 @@ void PollSession(GlobalSystemMediaTransportControlsSession const& session, Media
                 artRetries = 0;  // обложка получена — повторные чтения не нужны
             }
         } catch (...) {
+            // Поток обложки завис или отказался: не пробуем снова, иначе
+            // каждый цикл опроса плеера будет вставать на таймаут.
+            artRetries = 0;
         }
     }
 
@@ -542,8 +556,10 @@ bool RunCommands(GlobalSystemMediaTransportControlsSession const& session) {
 }
 
 unsigned __stdcall MediaThread(void*) {
-    winrt::init_apartment(winrt::apartment_type::multi_threaded);
-    {
+    bool inited = false;
+    try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        inited = true;
         GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
         const HANDLE events[] = {g_stopEvent, g_commandEvent};
         Media state;  // собственная копия потока, g_media только публикуется
@@ -596,8 +612,11 @@ unsigned __stdcall MediaThread(void*) {
             // Без активной сессии опрос реже: 500 мс нужно только чтобы ловить трек.
             wait = g_suspended ? INFINITE : (idle && !state.active) ? 2000 : 500;
         } while (WaitForMultipleObjects(2, events, FALSE, wait) != WAIT_OBJECT_0);
+    } catch (...) {
+        // Исключение не должно дойти до процедуры потока — это уронило бы Проводник.
+        Wh_Log(L"Dynamic Pill: media thread failed");
     }
-    winrt::uninit_apartment();
+    if (inited) winrt::uninit_apartment();
     return 0;
 }
 
@@ -708,25 +727,31 @@ private:
 };
 
 unsigned __stdcall BluetoothThread(void*) {
-    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    bool inited = false;
     try {
-        BluetoothWatch classic(BluetoothDevice::GetDeviceSelectorFromPairingState(true));
-        BluetoothWatch lowEnergy(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true));
-        WaitForSingleObject(g_stopEvent, INFINITE);
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        inited = true;
+        try {
+            BluetoothWatch classic(BluetoothDevice::GetDeviceSelectorFromPairingState(true));
+            BluetoothWatch lowEnergy(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true));
+            WaitForSingleObject(g_stopEvent, INFINITE);
+        } catch (...) {
+            Wh_Log(L"Dynamic Pill: Bluetooth monitoring unavailable");
+        }
+        // Ждём завершения колбэков, но не бесконечно: зависший обработчик
+        // не должен намертво блокировать выгрузку мода.
+        for (int i = 0; i < 500 && g_bluetoothCallbacks > 0; ++i) Sleep(10);
+        if (g_bluetoothCallbacks > 0) {
+            Wh_Log(L"Dynamic Pill: bluetooth callbacks still running on unload");
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_bluetoothMutex);
+            g_bluetoothDevices.clear();
+        }
     } catch (...) {
-        Wh_Log(L"Dynamic Pill: Bluetooth monitoring unavailable");
+        Wh_Log(L"Dynamic Pill: bluetooth thread failed");
     }
-    // Ждём завершения колбэков, но не бесконечно: зависший обработчик
-    // не должен намертво блокировать выгрузку мода.
-    for (int i = 0; i < 500 && g_bluetoothCallbacks > 0; ++i) Sleep(10);
-    if (g_bluetoothCallbacks > 0) {
-        Wh_Log(L"Dynamic Pill: bluetooth callbacks still running on unload");
-    }
-    {
-        std::lock_guard<std::mutex> lock(g_bluetoothMutex);
-        g_bluetoothDevices.clear();
-    }
-    winrt::uninit_apartment();
+    if (inited) winrt::uninit_apartment();
     return 0;
 }
 
@@ -756,7 +781,9 @@ struct Fonts {
         for (PCWSTR dir : {L"%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts\\", L"%WINDIR%\\Fonts\\"}) {
             for (PCWSTR file : {L"Inter-Regular.ttf", L"Inter-SemiBold.ttf", L"Inter-Regular.otf",
                                 L"Inter-SemiBold.otf", L"Inter_18pt-Regular.ttf",
-                                L"Inter_18pt-SemiBold.ttf"}) {
+                                L"Inter_18pt-SemiBold.ttf", L"SF-Pro-Text-Regular.otf",
+                                L"SF-Pro-Text-Semibold.otf", L"SF-Pro-Display-Regular.otf",
+                                L"SF-Pro-Display-Semibold.otf"}) {
                 wchar_t path[MAX_PATH];
                 ExpandEnvironmentStringsW((std::wstring(dir) + file).c_str(), path, MAX_PATH);
                 if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) files->AddFontFile(path);
@@ -769,12 +796,18 @@ struct Fonts {
         if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0)) {
             system = metrics.lfMessageFont.lfFaceName;
         }
-        const auto regular = Find({L"Inter", L"Inter 18pt", L"Inter Variable", system, L"Segoe UI"});
-        const auto semibold = Find({L"Inter SemiBold", L"Inter 18pt SemiBold"});
+        // Сначала шрифты в духе Apple (SF Pro), затем ближайшие по характеру гротески.
+        const auto regular =
+            Find({L"SF Pro Text", L"SF Pro Display", L"SF Pro", L"Inter", L"Inter 18pt",
+                  L"Inter Variable", L"Segoe UI Variable Text", L"Segoe UI Variable", system,
+                  L"Segoe UI"});
+        const auto semibold =
+            Find({L"SF Pro Text Semibold", L"SF Pro Display Semibold", L"SF Pro Semibold",
+                  L"Inter SemiBold", L"Inter 18pt SemiBold", L"Segoe UI Semibold"});
         const FontFamily* text = regular ? regular.get() : FontFamily::GenericSansSerif();
         const FontFamily* strong = semibold ? semibold.get() : text;
 
-        title = std::make_unique<Font>(strong, 15.0f,
+        title = std::make_unique<Font>(strong, 16.0f,
                                        semibold ? FontStyleRegular : FontStyleBold, UnitPixel);
         artist = std::make_unique<Font>(text, 13.5f, FontStyleRegular, UnitPixel);
         time = std::make_unique<Font>(text, 11.0f, FontStyleRegular, UnitPixel);
@@ -1021,7 +1054,6 @@ public:
         GdiplusStartupInput input;
         ULONG_PTR token = 0;
         if (GdiplusStartup(&token, &input, nullptr) != Ok) return;
-        fonts_.Load();
 
         HMODULE module = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -1033,20 +1065,34 @@ public:
         wc.hInstance = module;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = L"DynamicPillPlayer";
-        if (RegisterClassW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
-            CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
-                            wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1,
-                            nullptr, nullptr, module, this);
-            if (hwnd_) {
-                RunWindow();
-                DestroyWindow(hwnd_);
+        bool registered = false;
+        try {
+            fonts_.Load();
+            registered = RegisterClassW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+            if (registered) {
+                CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+                                wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1,
+                                nullptr, nullptr, module, this);
+                if (hwnd_) {
+                    RunWindow();
+                    DestroyWindow(hwnd_);
+                    hwnd_ = nullptr;
+                } else {
+                    Wh_Log(L"Dynamic Pill: CreateWindowExW failed (%lu)", GetLastError());
+                }
             } else {
-                Wh_Log(L"Dynamic Pill: CreateWindowExW failed (%lu)", GetLastError());
+                Wh_Log(L"Dynamic Pill: RegisterClassW failed (%lu)", GetLastError());
             }
-            UnregisterClassW(wc.lpszClassName, module);
-        } else {
-            Wh_Log(L"Dynamic Pill: RegisterClassW failed (%lu)", GetLastError());
+        } catch (...) {
+            // Исключение не должно дойти до потока — это уронило бы Проводник.
+            Wh_Log(L"Dynamic Pill: UI run failed");
+            g_hwnd = nullptr;
+            if (hwnd_) {
+                DestroyWindow(hwnd_);
+                hwnd_ = nullptr;
+            }
         }
+        if (registered) UnregisterClassW(wc.lpszClassName, module);
 
         // Все объекты GDI+ нужно освободить до GdiplusShutdown.
         ReleaseSurface();
@@ -1068,10 +1114,12 @@ private:
     // Плавная подсветка кнопок: prev, play, next. 0..1, сглаживается по времени.
     float glow_[3] = {};
     float scale_ = 1;
+    Spring knob_;  // ползунок перемотки: 0 — скрыт, 1 — виден
 
     // Состояние медиа с точки зрения интерфейса
     bool mediaShown_ = false;  // false = idle
     bool playing_ = false;
+    bool seekable_ = false;  // есть перемотка — для ползунка шкалы
     unsigned trackId_ = 0;
     ULONGLONG stoppedSince_ = 0;
 
@@ -1094,6 +1142,8 @@ private:
     std::unique_ptr<Bitmap> artwork_;
     unsigned artVersion_ = 0;
     int artSize_ = 0;
+    int artDecodeTries_ = 0;   // попытки декодирования текущей обложки
+    bool artDecodeDone_ = false;
     Color accent_{255, 255, 255, 255};
     TimeCache elapsed_, remaining_;
 
@@ -1124,9 +1174,10 @@ private:
     HBITMAP bitmap_ = nullptr;
     HGDIOBJ oldBitmap_ = nullptr;
     void* bits_ = nullptr;
+    std::unique_ptr<Bitmap> surface_;  // обёртка GDI+ над bits_, живёт с холстом
     SIZE size_{};
     LONG originX_ = 0;  // левый край окна внутри холста, px
-    LONG screenW_ = 0;  // кэш ширины экрана
+    RECT monitor_{};    // монитор, на котором сейчас показан островок
     ULONGLONG lastTopmost_ = 0;          // последнее «поднятие» над окнами
     ULONGLONG lastFullscreenCheck_ = 0;  // последнее решение о фуллскрине
 
@@ -1154,10 +1205,26 @@ private:
         return moving;
     }
 
-    void RefreshScreenMetrics() { screenW_ = GetSystemMetrics(SM_CXSCREEN); }
+    // Островок центрируется на мониторе под курсором — так он появляется там,
+    // где сейчас работает пользователь, а не только на первом экране.
+    void RefreshScreenMetrics() {
+        POINT cursor{};
+        const HMONITOR monitor =
+            GetCursorPos(&cursor) ? MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) : nullptr;
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (monitor && GetMonitorInfoW(monitor, &info)) {
+            monitor_ = info.rcMonitor;
+        } else {
+            monitor_ = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        }
+    }
 
     void RunWindow() {
         RefreshScreenMetrics();
+        scale_ = GetDpiForWindow(hwnd_) / 96.0f;
+        // Настройки могли смениться до создания окна — применяем их сейчас.
+        if (g_settingsDirty.exchange(false)) LoadSettings();
         ResetSprings();
         g_hwnd = hwnd_;
         saverNotify_ = RegisterPowerSettingNotification(hwnd_, &kGuidPowerSaving,
@@ -1171,7 +1238,11 @@ private:
             Wh_Log(L"Dynamic Pill: test hotkey unavailable, middle-click the island instead");
         }
         ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-        Loop();
+        try {
+            Loop();
+        } catch (...) {
+            Wh_Log(L"Dynamic Pill: UI loop failed");
+        }
         g_hwnd = nullptr;
         ResetEvent(g_audioEvent);
         UnregisterHotKey(hwnd_, kHotkeyTest);
@@ -1292,7 +1363,6 @@ private:
 
     // Поверхность выделяется один раз под самый большой размер островка.
     bool EnsureSurface() {
-        scale_ = GetDpiForWindow(hwnd_) / 96.0f;
         const float w = std::fmax(g_cfg.expandedW, g_cfg.compactW + 16) + 2 * kPad;
         const float h = std::fmax(g_cfg.expandedH, g_cfg.compactH + 30) + 2 * kPad;
         const SIZE need{static_cast<LONG>(std::ceil(w * scale_)),
@@ -1315,11 +1385,19 @@ private:
         }
         oldBitmap_ = SelectObject(dc_, bitmap_);
         size_ = need;
+        // Обёртка GDI+ создаётся один раз вместе с холстом, а не в каждом кадре.
+        surface_ = std::make_unique<Bitmap>(need.cx, need.cy, need.cx * 4,
+                                            PixelFormat32bppPARGB, static_cast<BYTE*>(bits_));
+        if (!surface_ || surface_->GetLastStatus() != Ok) {
+            ReleaseSurface();
+            return false;
+        }
         cacheValid_ = false;  // размеры холста изменились
         return true;
     }
 
     void ReleaseSurface() {
+        surface_.reset();  // обёртка не должна переживать освобождённые биты
         if (oldBitmap_) SelectObject(dc_, oldBitmap_);
         if (bitmap_) DeleteObject(bitmap_);
         if (dc_) DeleteDC(dc_);
@@ -1378,12 +1456,23 @@ private:
     // Декодирует обложку сразу в нужный размер, а не уменьшает 256 px в каждом кадре.
     void UpdateArtwork(const Media& media) {
         const int target = std::clamp(static_cast<int>(std::ceil(60 * scale_)), 64, 256);
-        if (media.artVersion == artVersion_ && target == artSize_) return;
-        artVersion_ = media.artVersion;
-        artSize_ = target;
-        artwork_.reset();
-        accent_ = Color(255, 255, 255, 255);
-        if (!media.art || media.art->empty()) return;
+        if (media.artVersion != artVersion_ || target != artSize_) {
+            artVersion_ = media.artVersion;
+            artSize_ = target;
+            artwork_.reset();
+            accent_ = Color(255, 255, 255, 255);
+            artDecodeTries_ = 0;
+            artDecodeDone_ = false;
+        }
+        if (artDecodeDone_ || artDecodeTries_ >= 3) return;
+        // Байтов пока нет: считаем работу законченной: новая версия artVersion
+        // (обложка пришла позже названия) разбудит нас заново.
+        if (!media.art || media.art->empty()) {
+            artDecodeDone_ = true;
+            return;
+        }
+        // Сбой декодирования повторяем несколько раз, но не каждый кадр.
+        ++artDecodeTries_;
 
         HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, media.art->size());
         if (!memory) return;
@@ -1424,6 +1513,7 @@ private:
                         side, side, UnitPixel, &edges);
             g.Flush(FlushIntentionSync);
         }
+        artDecodeDone_ = true;
         PickAccent();
     }
 
@@ -1467,7 +1557,7 @@ private:
     // ── Отрисовка ──────────────────────────────────────────────────────────
 
     void DrawArtwork(Graphics& g, const RectF& r, float alpha) {
-        const float radius = r.Width * 0.22f;
+        const float radius = r.Width * 0.235f;
         if (artwork_) {
             // Кисть-текстура даёт сглаженные углы, в отличие от SetClip.
             ColorMatrix matrix = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0},
@@ -1608,7 +1698,7 @@ private:
         StringFormat format(StringFormat::GenericTypographic());
         format.SetFormatFlags(StringFormatFlagsNoWrap);
         format.SetTrimming(StringTrimmingEllipsisCharacter);
-        SolidBrush primary(White(alpha)), secondary(White(alpha * 0.55f));
+        SolidBrush primary(White(alpha)), secondary(White(alpha * 0.6f));
         const float textX = card.X + 58, textW = card.Width - 74;
         g.DrawString(title.c_str(), -1, fonts_.cardTitle.get(),
                      RectF(textX, centerY - 16, textW, 17), &format, &primary);
@@ -1627,7 +1717,7 @@ private:
         StringFormat format(StringFormat::GenericTypographic());
         format.SetFormatFlags(StringFormatFlagsNoWrap);
         format.SetTrimming(StringTrimmingEllipsisCharacter);
-        SolidBrush primary(White(alpha)), secondary(White(alpha * 0.55f));
+        SolidBrush primary(White(alpha)), secondary(White(alpha * 0.6f));
 
         if (drawStatic) {
             DrawArtwork(g, l.art, alpha);
@@ -1650,6 +1740,15 @@ private:
         if (drawDynamic && progress > 0) {
             FillRound(g, RectF(track.X, track.Y, track.Width * progress, track.Height),
                       track.Height / 2, White(alpha * 0.9f));
+        }
+        // Ползунок перемотки появляется под курсором — как в плеерах Apple.
+        if (drawDynamic && knob_.value > 0.01f && media.duration > 0) {
+            const float cx = track.X + track.Width * progress;
+            const float cy = track.Y + track.Height / 2;
+            const float knobRadius = 6.0f * Clamp01(knob_.value);
+            SolidBrush knobBrush(White(alpha * Clamp01(knob_.value)));
+            g.FillEllipse(&knobBrush, cx - knobRadius, cy - knobRadius,
+                          knobRadius * 2, knobRadius * 2);
         }
 
         if (drawDynamic && media.duration > 0) {
@@ -1689,7 +1788,7 @@ private:
         const float compactAlpha = Notifying() ? 0.0f : 1.0f - Smooth01(e * 4);
         const float radius =
             Notifying() ? pill.Height / 2
-                        : std::fmax(0.0f, std::fmin(pill.Height / 2, 42.0f) -
+                        : std::fmax(0.0f, std::fmin(pill.Height / 2, 48.0f) -
                                               (mediaShown_ ? 2.0f * compactAlpha : 0.0f));
 
         // Статику кэшируем только в полностью раскрытом и неподвижном виде:
@@ -1700,9 +1799,8 @@ private:
         const CacheKey key = BuildCacheKey(media, left, visible);
         const bool useCache = cacheable && cacheValid_ && key == cacheKey_;
 
-        Bitmap surface(size_.cx, size_.cy, size_.cx * 4, PixelFormat32bppPARGB,
-                       static_cast<BYTE*>(bits_));
-        Graphics g(&surface);
+        if (!surface_) return;  // холст не создался — кадр пропускаем
+        Graphics g(surface_.get());
 
         // Очищаем только видимую полосу: Clear заливал бы весь холст.
         if (auto* pixels = static_cast<BYTE*>(bits_); pixels && visible.cx > 0) {
@@ -1739,12 +1837,15 @@ private:
             // Один путь и кисть на все слои: раньше на каждый кадр шло 12 объектов GDI+.
             if (e > 0.01f) {
                 SolidBrush shadowBrush(Color(static_cast<BYTE>(4 * e), 0, 0, 0));
+                // Один путь на все двенадцать слоёв: пересоздание путей каждый
+                // кадр анимации заметно дороже, чем Reset().
+                GraphicsPath path;
                 for (int i = 12; i > 0; --i) {
                     RectF shadow = pill;
-                    shadow.Inflate(i * 1.5f, i * 1.5f);
+                    shadow.Inflate(i * 2.0f, i * 2.0f);
                     shadow.Y += 5;
-                    GraphicsPath path;
-                    RoundRect(path, shadow, radius + i * 1.5f);
+                    path.Reset();
+                    RoundRect(path, shadow, radius + i * 2.0f);
                     g.FillPath(&shadowBrush, &path);
                 }
             }
@@ -1773,7 +1874,7 @@ private:
 
             if (cacheable) {
                 g.Flush(FlushIntentionFlush);  // сначала дописываем статику в DIB
-                SaveCache(surface, left, visible);
+                SaveCache(*surface_, left, visible);
                 cacheKey_ = key;
                 // Динамика рисуется уже после снимка, поверх чистой статики.
                 g.SetClip(&body);
@@ -1784,8 +1885,10 @@ private:
         g.Flush(FlushIntentionFlush);
 
         POINT source{left, 0};
-        POINT destination{(screenW_ - size_.cx) / 2 + left,
-                          static_cast<LONG>(std::lround((g_cfg.top - kPad) * scale_))};
+        const LONG monitorW = monitor_.right - monitor_.left;
+        POINT destination{monitor_.left + (monitorW - size_.cx) / 2 + left,
+                          monitor_.top +
+                              static_cast<LONG>(std::lround((g_cfg.top - kPad) * scale_))};
         BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         UpdateLayeredWindow(hwnd_, nullptr, &destination, &visible, dc_, &source, 0, &blend,
                             ULW_ALPHA);
@@ -1897,7 +2000,10 @@ private:
                 pressed_ = false;
                 return 0;
             case WM_MBUTTONUP:
-                ShowNotification(NotificationKind::Test);
+                // Тест — только по самому островку, а не по прозрачному полю вокруг.
+                if (!Notifying() && HitRect().Contains(ToCanvas(lParam))) {
+                    ShowNotification(NotificationKind::Test);
+                }
                 return 0;
             case WM_MOUSEMOVE:
                 OnMouseMove(ToCanvas(lParam));
@@ -1928,6 +2034,7 @@ private:
                 ShowNotification(NotificationKind::Bluetooth);
                 return 0;
             case kMsgSettings:
+                g_settingsDirty = false;
                 LoadSettings();
                 ResetSprings();
                 cacheValid_ = false;
@@ -1947,6 +2054,9 @@ private:
                 dirty_ = true;
                 return 0;
             case WM_DPICHANGED:
+                scale_ = HIWORD(wParam) / 96.0f;
+                dirty_ = true;
+                return 0;
             case kMsgRefresh:
                 dirty_ = true;
                 return 0;
@@ -2005,6 +2115,7 @@ private:
             SetEvent(g_commandEvent);  // будим поток медиа
             lastTopmost_ = 0;          // вернуть окно поверх сразу
             lastFullscreenCheck_ = 0;  // и проверить режим немедленно
+            RefreshScreenMetrics();    // курсор мог переехать на другой монитор
             UpdateTargets();
             for (Spring* spring : {&width_, &height_, &expand_}) {
                 spring->value = spring->target;
@@ -2016,6 +2127,12 @@ private:
     }
 
     void UpdateVisibility(ULONGLONG now) {
+        // DPI может смениться и без WM_DPICHANGED — сверяемся раз в полсекунды.
+        const float dpi = GetDpiForWindow(hwnd_) / 96.0f;
+        if (dpi > 0 && dpi != scale_) {
+            scale_ = dpi;
+            dirty_ = true;
+        }
         // Проверка фуллскрина дорога (shell-вызов), поэтому реже, чем отрисовка.
         if (now - lastFullscreenCheck_ >= kFullscreenCheckMs) {
             lastFullscreenCheck_ = now;
@@ -2042,14 +2159,16 @@ private:
     }
 
     void UpdateMediaState(ULONGLONG now) {
-        bool active, playing;
+        bool active, playing, canSeek;
         unsigned trackId;
         {
             std::lock_guard<std::mutex> lock(g_mediaMutex);
             active = g_media.active;
             playing = active && g_media.playing;
             trackId = g_media.trackId;
+            canSeek = g_media.canSeek && g_media.duration > 0;
         }
+        seekable_ = canSeek;
         if (playing || trackId != trackId_) stoppedSince_ = 0;
         if (!playing && !stoppedSince_) stoppedSince_ = now;
         trackId_ = trackId;
@@ -2135,10 +2254,13 @@ private:
             // После простоя не делаем скачок на первом кадре.
             const float dt = std::fmin(elapsed, moving ? 0.05f : 1.0f / 60);
 
-            const bool springs = !width_.Settled() || !height_.Settled() || !expand_.Settled();
+            knob_.target = (hoverZone_ == Zone::Track && seekable_) ? 1.0f : 0.0f;
+            const bool springs = !width_.Settled() || !height_.Settled() || !expand_.Settled() ||
+                                 !knob_.Settled();
             width_.Step(dt);
             height_.Step(dt);
             expand_.Step(dt);
+            knob_.Step(dt);
             const bool glow = UpdateGlow(dt);
             const bool playIcon = Animating(playTransitionStart_, kPlayIconMs, now);
             const bool skipIcon = Animating(skipStart_, kSkipIconMs, now);
@@ -2157,12 +2279,19 @@ private:
 };
 
 unsigned __stdcall UiThread(void*) {
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
-    {
+    bool inited = false;
+    try {
+        winrt::init_apartment(winrt::apartment_type::single_threaded);
+        inited = true;
         Island island;
         island.Run();
+    } catch (...) {
+        Wh_Log(L"Dynamic Pill: UI thread failed");
+        // Окно могло пережить падение потока — убираем его, чтобы не
+        // осталось сообщение в WndProc с висячим указателем на Island.
+        if (HWND hwnd = g_hwnd.exchange(nullptr)) DestroyWindow(hwnd);
     }
-    winrt::uninit_apartment();
+    if (inited) winrt::uninit_apartment();
     return 0;
 }
 
@@ -2219,5 +2348,6 @@ void Wh_ModUninit() {
 }
 
 void Wh_ModSettingsChanged() {
+    g_settingsDirty = true;  // окна ещё может не быть — применим в RunWindow
     Notify(kMsgSettings);
 }
