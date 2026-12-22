@@ -45,10 +45,10 @@
 
 // ==WindhawkModSettings==
 /*
-- pillWidth: 126
+- pillWidth: 125
   $name: Ширина компактного островка
   $description: Ширина мини-плеера в свернутом состоянии, в пикселях.
-- pillHeight: 32
+- pillHeight: 37
   $name: Высота компактного островка
   $description: Высота мини-плеера в свернутом состоянии, в пикселях.
 - topOffset: 8
@@ -57,7 +57,7 @@
 - expandedWidth: 366
   $name: Ширина раскрытого плеера
   $description: Ширина большой панели плеера, в пикселях.
-- expandedHeight: 180
+- expandedHeight: 160
   $name: Высота раскрытого плеера
   $description: Высота большой панели плеера, в пикселях.
 - showBorder: true
@@ -160,6 +160,7 @@ constexpr ULONGLONG kNotificationFadeMs = 340;
 constexpr ULONGLONG kNotificationIntroMs = 700;
 constexpr ULONGLONG kPlayIconMs = 320;
 constexpr ULONGLONG kSkipIconMs = 210;
+constexpr ULONGLONG kReduceFadeMs = 150;  // Reduce Motion: кроссфейд вместо движения (HIG)
 constexpr ULONGLONG kFullscreenCheckMs = 1000;
 constexpr float kGlowSpeed = 14.0f;  // сглаживание подсветки кнопок, 1/с
 constexpr int kArtRetries = 16;  // обложка часто приходит позже названия (16 × 500 мс)
@@ -228,6 +229,18 @@ float Smooth01(float v) {
     return x * x * (3.0f - 2.0f * x);
 }
 
+// HIG: при системной настройке «Уменьшить движение» анимации заменяются
+// коротким кроссфейдом. SPI_GETCLIENTAREAANIMATION: FALSE = анимации выключены.
+#ifndef SPI_GETCLIENTAREAANIMATION
+#define SPI_GETCLIENTAREAANIMATION 0x1042
+#endif
+
+bool ReduceMotionEnabled() {
+    BOOL animations = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
+    return animations == FALSE;
+}
+
 bool Signaled(HANDLE event, DWORD waitMs = 0) {
     return WaitForSingleObject(event, waitMs) == WAIT_OBJECT_0;
 }
@@ -241,10 +254,10 @@ void LoadSettings() {
         const int v = Wh_GetIntSetting(name);
         return static_cast<float>(v <= 0 ? fallback : std::clamp(v, lo, hi));
     };
-    g_cfg.compactW = get(L"pillWidth", 40, 400, 126);
-    g_cfg.compactH = get(L"pillHeight", 14, 60, 32);
+    g_cfg.compactW = get(L"pillWidth", 40, 400, 125);
+    g_cfg.compactH = get(L"pillHeight", 14, 60, 37);
     g_cfg.expandedW = get(L"expandedWidth", 300, 600, 366);
-    g_cfg.expandedH = get(L"expandedHeight", 170, 320, 180);
+    g_cfg.expandedH = get(L"expandedHeight", 150, 160, 160);
     g_cfg.top = static_cast<float>(std::clamp(Wh_GetIntSetting(L"topOffset"), 0, 200));
     g_cfg.border = Wh_GetIntSetting(L"showBorder") != 0;
     g_cfg.hideFullscreen = Wh_GetIntSetting(L"hideInFullscreen") != 0;
@@ -1211,7 +1224,7 @@ struct Layout {
 
     Zone HitTest(const PointF& pt) const {
         RectF seek = track;
-        seek.Inflate(0, 8);
+        seek.Inflate(0, 19);  // зона 44 px по HIG (6 + 19 сверху + 19 снизу)
         if (prev.Contains(pt)) return Zone::Prev;
         if (play.Contains(pt)) return Zone::Play;
         if (next.Contains(pt)) return Zone::Next;
@@ -1411,6 +1424,7 @@ private:
     NotificationKind notification_ = NotificationKind::None;
     bool expandedBeforeNotification_ = false;
     ULONGLONG notificationStart_ = 0, notificationUntil_ = 0;
+    ULONGLONG reduceFadeT0_ = 0;  // старта кроссфейда Reduce Motion (0 — нет перехода)
     HPOWERNOTIFY saverNotify_ = nullptr, sourceNotify_ = nullptr;
     bool onAc_ = false, onAcKnown_ = false;
     bool saver_ = false, saverKnown_ = false;
@@ -2075,17 +2089,26 @@ private:
 
         const float e = Clamp01(expand_.value);
         const ULONGLONG now = GetTickCount64();
-        const float compactAlpha = Notifying() ? 0.0f : 1.0f - Smooth01(e * 4);
+        // Reduce Motion: движение отключено — новое состояние проявляется
+        // кроссфейдом за kReduceFadeMs (HIG «Уменьшить движение»).
+        float motionFade = 1.0f;
+        if (reduceFadeT0_ != 0 && ReduceMotionEnabled() &&
+            now - reduceFadeT0_ < kReduceFadeMs) {
+            motionFade = Smooth01(Clamp01(static_cast<float>(now - reduceFadeT0_) /
+                                          static_cast<float>(kReduceFadeMs)));
+        }
+        const float compactAlpha =
+            (Notifying() ? 0.0f : 1.0f - Smooth01(e * 4)) * motionFade;
         const float radius =
             Notifying() ? pill.Height / 2
-                        : std::fmax(0.0f, std::fmin(pill.Height / 2, 48.0f) -
+                        : std::fmax(0.0f, std::fmin(pill.Height / 2, 44.0f) -
                                               (mediaShown_ ? 2.0f * compactAlpha : 0.0f));
 
         // Статику кэшируем только в полностью раскрытом и неподвижном виде:
         // анимация раскрытия, hover и анимации значков меняют кадр целиком.
         const bool cacheable = expanded_ && !Notifying() && expand_.Settled() && !hover_ &&
                                hoverZone_ == Zone::None && !playTransitionStart_ &&
-                               !skipStart_ && GlowIdle();
+                               !skipStart_ && GlowIdle() && motionFade >= 1.0f;
         const CacheKey key = BuildCacheKey(media, left, visible);
         const bool useCache = cacheable && cacheValid_ && key == cacheKey_;
 
@@ -2145,7 +2168,8 @@ private:
             if (mediaShown_ && compactAlpha > 0) DrawCompact(g, pill, compactAlpha);
             if (Notifying()) {
                 DrawNotification(g, now);
-            } else if (const float alpha = Smooth01((e - 0.35f) / 0.65f); alpha > 0) {
+            } else if (const float alpha = Smooth01((e - 0.35f) / 0.65f) * motionFade;
+                       alpha > 0) {
                 // Если кадр пойдёт в кэш, динамику (время, шкалу, эквалайзер) не рисуем:
                 // в снимок должна попасть только статика.
                 DrawExpanded(g, media, alpha, now, /*drawStatic=*/true,
@@ -2601,19 +2625,30 @@ private:
             const float dt = std::fmin(elapsed, moving ? 0.05f : 1.0f / 60);
 
             knob_.target = (hoverZone_ == Zone::Track && seekable_) ? 1.0f : 0.0f;
+            if (ReduceMotionEnabled()) {
+                // Reduce Motion (HIG): геометрия сразу в конечном положении,
+                // без пружины; кроссфейд 150 мс считает Render по reduceFadeT0_.
+                if (expand_.value != expand_.target) reduceFadeT0_ = now;
+                width_.value = width_.target;
+                height_.value = height_.target;
+                expand_.value = expand_.target;
+                knob_.value = knob_.target;
+            } else {
+                width_.Step(dt);
+                height_.Step(dt);
+                expand_.Step(dt);
+                knob_.Step(dt);
+            }
             const bool springs = !width_.Settled() || !height_.Settled() || !expand_.Settled() ||
                                  !knob_.Settled();
-            width_.Step(dt);
-            height_.Step(dt);
-            expand_.Step(dt);
-            knob_.Step(dt);
             const bool glow = UpdateGlow(dt);
             const bool playIcon = Animating(playTransitionStart_, kPlayIconMs, now);
             const bool skipIcon = Animating(skipStart_, kSkipIconMs, now);
             const bool waving = UpdateLevels(dt);
             const bool card = Notifying() && (now - notificationStart_ < kNotificationIntroMs ||
                                               now >= notificationUntil_);
-            const bool fast = springs || glow || playIcon || skipIcon || card;
+            const bool reduceFade = reduceFadeT0_ != 0 && now - reduceFadeT0_ < kReduceFadeMs;
+            const bool fast = springs || glow || playIcon || skipIcon || card || reduceFade;
             moving = fast || waving;
 
             if (dirty_ || moving || (playing_ && expanded_)) Render();
