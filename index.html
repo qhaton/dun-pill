@@ -26,6 +26,7 @@
     --serif: "Lora", Georgia, "Times New Roman", serif;
     --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
     --head-h: 64px;
+    --demo-scale: 0.85;  /* масштаб демо-пилюли на странице */
   }
 
   * { box-sizing: border-box; }
@@ -58,14 +59,19 @@
   /* ── Шапка ─────────────────────────────────────────────── */
   header {
     position: sticky; top: 0; z-index: 50;
-    height: var(--head-h);
-    background: rgba(0, 0, 0, 0.85);
-    backdrop-filter: saturate(1.4) blur(8px);
-    border-bottom: 1px solid var(--border);
+    padding: 14px 24px 0;
   }
   .nav {
-    height: var(--head-h);
     display: flex; align-items: center; justify-content: space-between;
+    gap: 12px;
+    max-width: 760px; margin: 0 auto;
+    padding: 6px 8px 6px 18px;
+    background: rgba(10, 10, 10, 0.82);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    backdrop-filter: saturate(1.4) blur(10px);
+    -webkit-backdrop-filter: saturate(1.4) blur(10px);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
   }
   .brand { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
   .brand .glyph {
@@ -78,11 +84,16 @@
   .nav-links { display: flex; align-items: center; gap: 4px; }
   .nav-links a {
     font-size: 14px; font-weight: 500; color: var(--text-2);
-    padding: 10px 12px; border-radius: 8px; min-height: 44px;
+    padding: 8px 12px; border-radius: 999px; min-height: 36px;
     display: inline-flex; align-items: center;
     transition: color 150ms ease, background-color 150ms ease;
   }
   .nav-links a:hover { color: var(--text); background: var(--c-1); }
+  @media (max-width: 640px) {
+    .nav { max-width: 100%; padding: 6px 8px 6px 14px; }
+    .nav-links { flex-wrap: wrap; justify-content: flex-end; }
+    .nav-links a { min-height: 44px; }
+  }
 
   /* ── Герой ─────────────────────────────────────────────── */
   .hero { padding: 96px 0 64px; text-align: center; }
@@ -120,12 +131,15 @@
   .btn-ghost:hover { border-color: var(--border-h); background: var(--bg-2); }
 
   /* ── Сцена демо ────────────────────────────────────────── */
-  .stage-outer { max-width: 760px; margin: 72px auto 0; padding: 0 24px; }
+  .stage-outer {
+    max-width: 960px; margin: 72px auto 0; padding: 0 24px;
+    scroll-margin-top: calc(var(--head-h) + 16px);
+  }
   .stage {
     position: relative;
     background: #fff;
     border-radius: 16px;
-    height: 320px;
+    height: 300px;
     overflow: hidden;
     cursor: default;
   }
@@ -141,7 +155,8 @@
   /* ── Пилюля: те же геометрия и механика, что в островке ── */
   .pill {
     position: absolute; top: 14px; left: 50%;
-    transform: translateX(-50%);
+    transform: translateX(-50%) scale(var(--demo-scale));
+    transform-origin: top center;
     background: #000;
     overflow: hidden;
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
@@ -153,7 +168,7 @@
     background: transparent; border: 0; padding: 0; margin: 0;
     cursor: pointer; font: inherit; color: inherit;
   }
-  .layer { position: absolute; inset: 0; pointer-events: none; }
+  .layer { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 
   /* компактный слой */
   .layer-compact { display: flex; align-items: center; }
@@ -315,22 +330,29 @@
     border-top: 1px solid var(--border);
     background: var(--bg-2);
   }
-  .spec {
-    width: 100%; border-collapse: collapse;
-    font-size: 15px;
+  .steps { margin: 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 12px; }
+  .steps li {
+    counter-increment: s; position: relative;
+    padding: 16px 18px 16px 56px;
+    border: 1px solid var(--border); border-radius: 12px;
+    background: var(--bg-2); color: var(--text-2);
+    font-size: 14.5px; line-height: 1.6;
   }
-  .spec tr { border-bottom: 1px solid var(--border); }
-  .spec tr:last-child { border-bottom: 0; }
-  .spec th {
-    text-align: left; font-weight: 400; color: var(--text-2);
-    padding: 14px 16px 14px 0; width: 42%;
+  .steps li::before {
+    content: counter(s);
+    position: absolute; left: 16px; top: 16px;
+    width: 26px; height: 26px; border-radius: 50%;
+    background: var(--c-1); border: 1px solid var(--border);
+    color: var(--text); font: 500 13px/24px var(--mono); text-align: center;
   }
-  .spec td {
-    padding: 14px 0; color: var(--text);
-    font-family: var(--mono); font-size: 13.5px;
-    font-variant-numeric: tabular-nums;
+  .steps strong { color: var(--text); font-weight: 600; }
+  .steps code {
+    font-family: var(--mono); font-size: 12.5px;
+    background: var(--c-1); border: 1px solid var(--border);
+    border-radius: 5px; padding: 1px 6px; color: var(--text);
   }
-  .spec td .note { color: var(--text-2); font-family: var(--sans); font-size: 13px; }
+  .steps a { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+  .steps a:hover { color: var(--text-2); }
   .design-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: start; }
   @media (max-width: 860px) { .design-cols { grid-template-columns: 1fr; gap: 32px; } }
 
@@ -360,7 +382,7 @@
 <a class="skip" href="#main">К содержанию</a>
 
 <header>
-  <div class="wrap nav">
+  <div class="nav">
     <a class="brand" href="#" aria-label="DynamicPill — на главную">
       <span class="glyph" aria-hidden="true"><i></i><i></i><i></i></span>
       DynamicPill
@@ -368,7 +390,7 @@
     <nav class="nav-links" aria-label="Основная навигация">
       <a href="#demo">Демо</a>
       <a href="#features">Возможности</a>
-      <a href="#design">Дизайн</a>
+      <a href="#install">Установка</a>
       <a href="https://github.com/qhaton/dun-pill" target="_blank" rel="noopener noreferrer">GitHub</a>
     </nav>
   </div>
@@ -386,7 +408,7 @@
     </p>
     <div class="cta">
       <a class="btn btn-primary" href="https://github.com/qhaton/dun-pill" target="_blank" rel="noopener noreferrer">Смотреть на GitHub</a>
-      <a class="btn btn-ghost" href="#design">Как устроен дизайн</a>
+      <a class="btn btn-ghost" href="#install">Установка</a>
     </div>
   </section>
 
@@ -452,7 +474,7 @@
       </div>
     </div>
     <p class="stage-hint">
-      <span>Живое демо: нажми на пилюлю, потяни шкалу, наведи на кнопки — это те же пружины и размеры, что в моде.</span>
+      <span>Живое демо: нажми на пилюлю, потяни шкалу, наведи на кнопки — та же механика и пружины, что в моде (масштаб 85 %).</span>
       <span><kbd>←</kbd> <kbd>→</kbd> на шкале — перемотка</span>
     </p>
   </div>
@@ -500,35 +522,29 @@
     </div>
   </section>
 
-  <!-- Дизайн-спецификация -->
-  <section class="design" id="design">
+  <!-- Установка -->
+  <section class="design" id="install">
     <div class="wrap design-cols">
       <div class="sec-head reveal" style="margin-bottom: 0">
-        <p class="sec-kicker">Спецификация</p>
-        <h2>Токены, взятые прямо из островка</h2>
+        <p class="sec-kicker">Установка</p>
+        <h2>Установка за минуту</h2>
         <p>
-          Эта страница следует <a href="https://vercel.com/design/guidelines" target="_blank" rel="noopener noreferrer"
-          style="color: var(--text); text-decoration: underline; text-underline-offset: 3px;">Web Interface Guidelines</a>
-          от Vercel: монохром, композитные анимации только через <code style="font-family: var(--mono); font-size: 0.92em;">transform</code>
-          и <code style="font-family: var(--mono); font-size: 0.92em;">opacity</code>, явный список свойств в переходах,
-          поддержка <code style="font-family: var(--mono); font-size: 0.92em;">prefers-reduced-motion</code>.
-          Заголовки — Lora, текст — Inter, значения ниже — моноширинный.
+          DynamicPill — мод для Windhawk, менеджера модов Windows.
+          Два пути: из каталога модов или прямо из исходников репозитория.
         </p>
       </div>
-      <table class="spec reveal">
-        <tbody>
-          <tr><th scope="row">Пружина</th><td>response 0.48 с · ζ 0.88</td></tr>
-          <tr><th scope="row">Кроссфейд (Reduce Motion)</th><td>150 мс</td></tr>
-          <tr><th scope="row">Компакт</th><td>126 × 32 px <span class="note">+8 px на обложку</span></td></tr>
-          <tr><th scope="row">Раскрытая</th><td>366 × 180 px</td></tr>
-          <tr><th scope="row">Радиус</th><td>48 px <span class="note">капсула — половина высоты</span></td></tr>
-          <tr><th scope="row">Кнопки</th><td>44 × 44 px</td></tr>
-          <tr><th scope="row">Шкала</th><td>6 px · скругление 3 px</td></tr>
-          <tr><th scope="row">Частота кадров</th><td>15–100 мс</td></tr>
-          <tr><th scope="row">Контраст текста</th><td>21:1 <span class="note">WCAG AAA</span></td></tr>
-          <tr><th scope="row">Шрифты</th><td>Inter · Lora · SF&nbsp;Pro в моде</td></tr>
-        </tbody>
-      </table>
+      <ol class="steps reveal">
+        <li><strong>Установите Windhawk</strong> — <a href="https://windhawk.org" target="_blank" rel="noopener noreferrer">windhawk.org</a>
+          или в терминале: <code>winget install -e --id RamenSoftware.Windhawk</code></li>
+        <li><strong>Найдите мод</strong> — откройте Explore, введите <code>dynamic-pill-overlay</code>
+          и нажмите Install. Не нашли в каталоге? <strong>Create a new mod</strong> → вставьте
+          <code>mod.wh.cpp</code> из репозитория → Compile → Enable.</li>
+        <li><strong>Подтвердите перезапуск Проводника</strong> — пилюля появится у верхнего края экрана.</li>
+        <li><strong>Настройки</strong> — размеры, шрифт, обводка и «эквалайзер только для плеера»
+          в карточке мода, вкладка Settings.</li>
+        <li><strong>Готово</strong> — нажмите на пилюлю, чтобы раскрыть плеер; средняя кнопка мыши
+          покажет тестовое уведомление.</li>
+      </ol>
     </div>
   </section>
 </main>
