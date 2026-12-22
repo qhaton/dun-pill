@@ -1,0 +1,814 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DynamicPill — музыкальный островок для Windows</title>
+<meta name="description" content="DynamicPill: обложка, эквалайзер и уведомления в верхней части экрана. Пружины в духе Apple, чёрно-белый дизайн в стиле Vercel.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,100..900&family=Lora:ital,wght@0,400..700;1,400..700&display=swap" rel="stylesheet">
+<style>
+  /* ── Токены: монохром Vercel (Geist colors: Background 1–2, Color 1–10) ── */
+  :root {
+    --bg: #000;
+    --bg-2: #0a0a0a;
+    --c-1: #171717;            /* фон компонента */
+    --c-2: #1f1f1f;            /* hover */
+    --c-3: #262626;            /* active */
+    --border: #262626;         /* Color 4 */
+    --border-h: #404040;       /* Color 5 */
+    --text: #ededed;           /* Color 10 */
+    --text-2: #a1a1a1;         /* Color 9 */
+    --inv: #ededed;            /* Color 7 — высококонтрастный фон */
+    --inv-h: #d4d4d4;          /* Color 8 */
+    --sans: "Inter", -apple-system, "Segoe UI", system-ui, sans-serif;
+    --serif: "Lora", Georgia, "Times New Roman", serif;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+    --head-h: 64px;
+  }
+
+  * { box-sizing: border-box; }
+  html { overscroll-behavior: none; }
+  @media (pointer: fine) { html { overscroll-behavior: none; } }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 400 16px/1.6 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection { background: #ededed; color: #000; }
+
+  a { color: inherit; text-decoration: none; }
+  :focus-visible { outline: 2px solid var(--text); outline-offset: 3px; border-radius: 4px; }
+
+  .skip {
+    position: absolute; left: 16px; top: -48px; z-index: 100;
+    background: var(--inv); color: #000; padding: 10px 16px; border-radius: 8px;
+    font-size: 14px; font-weight: 500; transition: top 150ms ease;
+  }
+  .skip:focus { top: 12px; }
+
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  /* ── Шапка ─────────────────────────────────────────────── */
+  header {
+    position: sticky; top: 0; z-index: 50;
+    height: var(--head-h);
+    background: rgba(0, 0, 0, 0.85);
+    backdrop-filter: saturate(1.4) blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .nav {
+    height: var(--head-h);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+  .brand .glyph {
+    width: 26px; height: 13px; border-radius: 7px; background: var(--inv);
+    display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+  }
+  .brand .glyph i { width: 2px; height: 5px; background: #000; border-radius: 1px; display: block; }
+  .brand .glyph i:nth-child(2) { height: 7px; }
+  .brand .glyph i:nth-child(3) { height: 4px; }
+  .nav-links { display: flex; align-items: center; gap: 4px; }
+  .nav-links a {
+    font-size: 14px; font-weight: 500; color: var(--text-2);
+    padding: 10px 12px; border-radius: 8px; min-height: 44px;
+    display: inline-flex; align-items: center;
+    transition: color 150ms ease, background-color 150ms ease;
+  }
+  .nav-links a:hover { color: var(--text); background: var(--c-1); }
+
+  /* ── Герой ─────────────────────────────────────────────── */
+  .hero { padding: 96px 0 64px; text-align: center; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    font: 500 12px/1 var(--mono);
+    color: var(--text-2);
+    border: 1px solid var(--border); border-radius: 999px;
+    padding: 7px 12px; margin-bottom: 28px;
+    font-variant-numeric: tabular-nums;
+  }
+  .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--text); }
+  h1 {
+    font: 500 clamp(40px, 7vw, 72px)/1.08 var(--serif);
+    letter-spacing: -0.015em;
+    margin: 0 0 20px;
+  }
+  h1 em { font-style: italic; color: var(--text-2); }
+  .lede {
+    font-size: clamp(17px, 2.2vw, 20px); line-height: 1.55;
+    color: var(--text-2); max-width: 620px; margin: 0 auto 36px;
+  }
+  .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    height: 44px; padding: 0 22px; border-radius: 8px;
+    font: 500 15px/1 var(--sans); cursor: pointer;
+    border: 1px solid transparent;
+    transition: background-color 150ms ease, border-color 150ms ease, transform 100ms ease;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn-primary { background: var(--inv); color: #000; }
+  .btn-primary:hover { background: var(--inv-h); }
+  .btn-ghost { background: transparent; color: var(--text); border-color: var(--border); }
+  .btn-ghost:hover { border-color: var(--border-h); background: var(--bg-2); }
+
+  /* ── Сцена демо ────────────────────────────────────────── */
+  .stage-outer { max-width: 760px; margin: 72px auto 0; padding: 0 24px; }
+  .stage {
+    position: relative;
+    background: #fff;
+    border-radius: 16px;
+    height: 320px;
+    overflow: hidden;
+    cursor: default;
+  }
+  .stage-hint {
+    display: flex; justify-content: space-between; gap: 16px;
+    margin-top: 14px; font-size: 13px; color: var(--text-2);
+  }
+  .stage-hint kbd {
+    font: 500 11px/1 var(--mono); background: var(--c-1);
+    border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px;
+  }
+
+  /* ── Пилюля: те же геометрия и механика, что в островке ── */
+  .pill {
+    position: absolute; top: 14px; left: 50%;
+    transform: translateX(-50%);
+    background: #000;
+    overflow: hidden;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+    user-select: none; -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+  .toggle-zone {
+    position: absolute; inset: 0; z-index: 1;
+    background: transparent; border: 0; padding: 0; margin: 0;
+    cursor: pointer; font: inherit; color: inherit;
+  }
+  .layer { position: absolute; inset: 0; pointer-events: none; }
+
+  /* компактный слой */
+  .layer-compact { display: flex; align-items: center; }
+  .c-art {
+    position: absolute; left: var(--m, 9px); top: 50%;
+    transform: translateY(-50%);
+    width: var(--side, 22px); height: var(--side, 22px);
+    border-radius: 23.5%;
+    background: linear-gradient(135deg, #4a4a4a, #161616 70%);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .c-art svg { width: 64%; height: 64%; opacity: 0.55; }
+  .c-wave {
+    position: absolute; right: var(--m, 9px); top: 50%;
+    transform: translateY(-50%);
+    display: flex; align-items: center; gap: 2px;
+    height: var(--wsize, 16px);
+  }
+  .c-wave i {
+    display: block; width: 2px; height: 100%;
+    background: #fff; border-radius: 1px;
+    transform: scaleY(var(--lvl, 0.2));
+    transform-origin: center;
+  }
+
+  /* раскрытый слой: контент фиксированной раскладки, пилюля растёт вокруг */
+  .layer-expanded {
+    position: absolute; top: 0; left: 50%;
+    transform: translateX(-50%);
+    width: 366px; height: 180px;
+  }
+  .e-art {
+    position: absolute; left: 22px; top: 22px; width: 60px; height: 60px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, #4a4a4a, #161616 70%);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .e-art svg { width: 34px; height: 34px; opacity: 0.55; }
+  .e-title {
+    position: absolute; left: 96px; top: 33px; width: 214px; height: 20px;
+    font: 600 16px/20px var(--sans); letter-spacing: -0.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .e-artist {
+    position: absolute; left: 96px; top: 54px; width: 214px; height: 19px;
+    font: 400 13.5px/19px var(--sans);
+    color: rgba(255, 255, 255, 0.6);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .e-wave {
+    position: absolute; left: 322px; top: 41px; width: 22px; height: 22px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .e-wave i {
+    display: block; width: 12%; height: 100%;
+    background: #fff; border-radius: 999px;
+    transform: scaleY(var(--lvl, 0.2));
+    transform-origin: center;
+  }
+
+  /* шкала: 6 px, скругление 3, зона попадания 44 px */
+  .track {
+    position: absolute; left: 66px; top: 104px; width: 234px; height: 6px;
+    border-radius: 3px; cursor: pointer;
+    pointer-events: auto;
+  }
+  .track::before {                      /* зона 44 px по HIG */
+    content: ""; position: absolute; left: 0; right: 0; top: -19px; bottom: -19px;
+  }
+  .track-bg {
+    position: absolute; inset: 0; border-radius: 3px;
+    background: rgba(255, 255, 255, 0.2);
+    transform: scaleY(1);
+    transition: transform 150ms ease;
+  }
+  .track:hover .track-bg, .track:focus-visible .track-bg { transform: scaleY(1.5); }
+  .track-fill {
+    position: absolute; inset: 0; border-radius: 3px;
+    background: rgba(255, 255, 255, 0.9);
+    transform: scaleX(0); transform-origin: left center;
+  }
+  .knob {
+    position: absolute; top: 50%; left: 0;
+    width: 12px; height: 12px; margin: -6px 0 0 -6px;
+    border-radius: 50%; background: #fff;
+    opacity: 0; transform: translateX(0) scale(0.001);
+  }
+  .time {
+    position: absolute; top: 99px; height: 16px;
+    font: 400 11px/16px var(--sans);
+    color: rgba(255, 255, 255, 0.6);
+    font-variant-numeric: tabular-nums;
+  }
+  .time-left { left: 22px; width: 38px; text-align: left; }
+  .time-right { left: 304px; width: 40px; text-align: right; }
+
+  /* кнопки 44×44 с подсветкой как в островке (glow 12 %) */
+  .ctl {
+    position: absolute; top: 124px; width: 44px; height: 44px;
+    border: 0; padding: 0; background: transparent; border-radius: 50%;
+    pointer-events: auto; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff;
+  }
+  .ctl::before {
+    content: ""; position: absolute; inset: 0; border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 72%);
+    opacity: 0; transition: opacity 90ms ease-out;
+  }
+  .ctl:hover::before, .ctl:focus-visible::before { opacity: 1; }
+  .ctl svg { position: relative; width: 24px; height: 24px; }
+  .ctl-prev { left: 95px; }
+  .ctl-play { left: 161px; }
+  .ctl-next { left: 227px; }
+  .ctl .icon-wrap { display: flex; transition: none; }
+  .ctl.morph .icon-wrap { animation: morph 320ms ease; }
+  .ctl.press svg { animation: press 210ms ease; }
+  @keyframes morph { 0% { transform: scale(1); } 45% { transform: scale(0.58); } 100% { transform: scale(1); } }
+  @keyframes press { 0%, 100% { transform: scale(1); } 50% { transform: scale(0.88); } }
+
+  /* ── Секции ────────────────────────────────────────────── */
+  section { scroll-margin-top: calc(var(--head-h) + 16px); }
+  .sec-head { max-width: 640px; margin: 0 0 40px; }
+  .sec-kicker {
+    font: 500 13px/1 var(--mono); color: var(--text-2);
+    text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 16px;
+  }
+  h2 { font: 500 clamp(28px, 4vw, 40px)/1.15 var(--serif); letter-spacing: -0.01em; margin: 0 0 14px; }
+  .sec-head p { color: var(--text-2); margin: 0; font-size: 17px; }
+
+  .features {
+    padding: 88px 0;
+    border-top: 1px solid var(--border);
+  }
+  .grid {
+    display: grid; gap: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  }
+  .card {
+    border: 1px solid var(--border); border-radius: 12px;
+    background: var(--bg-2); padding: 24px;
+    transition: border-color 150ms ease, background-color 150ms ease;
+  }
+  .card:hover { border-color: var(--border-h); background: var(--c-1); }
+  .card .ic {
+    width: 40px; height: 40px; border-radius: 10px;
+    background: var(--c-1); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
+    margin-bottom: 18px; color: var(--text);
+  }
+  .card:hover .ic { background: var(--c-2); }
+  .card .ic svg { width: 20px; height: 20px; }
+  .card h3 { font: 500 19px/1.3 var(--serif); margin: 0 0 8px; }
+  .card p { margin: 0; font-size: 14.5px; line-height: 1.6; color: var(--text-2); }
+
+  /* ── Спецификация ──────────────────────────────────────── */
+  .design {
+    padding: 88px 0;
+    border-top: 1px solid var(--border);
+    background: var(--bg-2);
+  }
+  .spec {
+    width: 100%; border-collapse: collapse;
+    font-size: 15px;
+  }
+  .spec tr { border-bottom: 1px solid var(--border); }
+  .spec tr:last-child { border-bottom: 0; }
+  .spec th {
+    text-align: left; font-weight: 400; color: var(--text-2);
+    padding: 14px 16px 14px 0; width: 42%;
+  }
+  .spec td {
+    padding: 14px 0; color: var(--text);
+    font-family: var(--mono); font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .spec td .note { color: var(--text-2); font-family: var(--sans); font-size: 13px; }
+  .design-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: start; }
+  @media (max-width: 860px) { .design-cols { grid-template-columns: 1fr; gap: 32px; } }
+
+  /* ── Футер ─────────────────────────────────────────────── */
+  footer {
+    border-top: 1px solid var(--border);
+    padding: 40px 0 56px;
+    color: var(--text-2); font-size: 14px;
+  }
+  .foot { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
+  .foot a { color: var(--text); font-weight: 500; transition: color 150ms ease; }
+  .foot a:hover { color: var(--text-2); }
+  .foot .dis { max-width: 480px; }
+
+  /* ── Появление секций: только opacity/transform ────────── */
+  .reveal { opacity: 0; transform: translateY(8px); transition: opacity 400ms ease, transform 400ms ease; }
+  .reveal.in { opacity: 1; transform: none; }
+
+  /* ── Уважение prefers-reduced-motion (как в островке) ──── */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+    .reveal { opacity: 1; transform: none; transition: none; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="#" aria-label="DynamicPill — на главную">
+      <span class="glyph" aria-hidden="true"><i></i><i></i><i></i></span>
+      DynamicPill
+    </a>
+    <nav class="nav-links" aria-label="Основная навигация">
+      <a href="#demo">Демо</a>
+      <a href="#features">Возможности</a>
+      <a href="#design">Дизайн</a>
+      <a href="https://github.com/qhaton/dun-pill" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <!-- Герой -->
+  <section class="hero wrap">
+    <span class="badge">v3.0.0&nbsp;·&nbsp;Windhawk</span>
+    <h1>Dynamic&nbsp;Island <em>для Windows</em></h1>
+    <p class="lede">
+      Обложка трека, эквалайзер и системные уведомления — в компактной пилюле
+      у верхнего края экрана. Пружины в духе Apple, чёрно-белый дизайн
+      в стиле Vercel.
+    </p>
+    <div class="cta">
+      <a class="btn btn-primary" href="https://github.com/qhaton/dun-pill" target="_blank" rel="noopener noreferrer">Смотреть на GitHub</a>
+      <a class="btn btn-ghost" href="#design">Как устроен дизайн</a>
+    </div>
+  </section>
+
+  <!-- Живое демо -->
+  <div class="stage-outer reveal" id="demo">
+    <div class="stage" id="stage">
+      <div class="pill" id="pill">
+        <button class="toggle-zone" id="toggle" aria-expanded="false" aria-controls="layer-expanded"
+                aria-label="Раскрыть плеер"></button>
+
+        <!-- компактное состояние -->
+        <div class="layer layer-compact" id="layer-compact" aria-hidden="true">
+          <span class="c-art">
+            <svg viewBox="0 0 60 60" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+              <ellipse cx="21" cy="41" rx="7" ry="5.5" fill="#fff" stroke="none"></ellipse>
+              <path d="M28 43 V19 l12 4"></path>
+            </svg>
+          </span>
+          <span class="c-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        </div>
+
+        <!-- раскрытое состояние -->
+        <div class="layer layer-expanded" id="layer-expanded">
+          <span class="e-art" aria-hidden="true">
+            <svg viewBox="0 0 60 60" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round">
+              <ellipse cx="21" cy="41" rx="7" ry="5.5" fill="#fff" stroke="none"></ellipse>
+              <path d="M28 43 V19 l12 4"></path>
+            </svg>
+          </span>
+          <span class="e-title">before sunrise</span>
+          <span class="e-artist">Jisatsu</span>
+          <span class="e-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+
+          <span class="time time-left" id="t-elapsed">1:36</span>
+          <span class="time time-right" id="t-remaining">−2:00</span>
+
+          <div class="track" id="track" role="slider" tabindex="0"
+               aria-label="Позиция трека" aria-valuemin="0" aria-valuemax="216" aria-valuenow="96"
+               aria-valuetext="1 минута 36 секунд">
+            <span class="track-bg"></span>
+            <span class="track-fill" id="fill"></span>
+            <span class="knob" id="knob"></span>
+          </div>
+
+          <button class="ctl ctl-prev" id="btn-prev" aria-label="Предыдущий трек">
+            <span class="icon-wrap"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M11 5.5 3.5 12 11 18.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path>
+              <path d="M20.5 5.5 13 12l7.5 6.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path>
+            </svg></span>
+          </button>
+          <button class="ctl ctl-play" id="btn-play" aria-label="Воспроизвести" aria-pressed="false">
+            <span class="icon-wrap" id="play-icon"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M6.5 4.7 19 12 6.5 19.3Z" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"></path>
+            </svg></span>
+          </button>
+          <button class="ctl ctl-next" id="btn-next" aria-label="Следующий трек">
+            <span class="icon-wrap"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M3.5 5.5 11 12l-7.5 6.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path>
+              <path d="M13 5.5 20.5 12 13 18.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path>
+            </svg></span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <p class="stage-hint">
+      <span>Живое демо: нажми на пилюлю, потяни шкалу, наведи на кнопки — это те же пружины и размеры, что в моде.</span>
+      <span><kbd>←</kbd> <kbd>→</kbd> на шкале — перемотка</span>
+    </p>
+  </div>
+
+  <!-- Возможности -->
+  <section class="features" id="features">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <p class="sec-kicker">Возможности</p>
+        <h2>Всё, что нужно плееру — и ничего лишнего</h2>
+        <p>Островок живёт в процессе Проводника, не мешает играм и прячется, когда экран занят.</p>
+      </div>
+      <div class="grid">
+        <div class="card reveal">
+          <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 12c2.4-7 4.8 7 7.2 0S14 5 16.4 12 21.6 12 22 12"></path></svg></span>
+          <h3>Пружина вместо линейности</h3>
+          <p>Тот же интегратор, что в островке: response 0.48 с, ζ 0.88 — почти критическое демпфирование, без прыжков. Анимацию можно прервать в любой момент.</p>
+        </div>
+        <div class="card reveal">
+          <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M5.6 5.6 18.4 18.4"></path></svg></span>
+          <h3>Уважает Reduce Motion</h3>
+          <p>Системная настройка Windows «Уменьшить движение»: геометрия сразу в конечном положении, вместо пружины — кроссфейд 150 мс, кэш кадра отключается.</p>
+        </div>
+        <div class="card reveal">
+          <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20V7"></path></svg></span>
+          <h3>Эквалайзер твоего плеера</h3>
+          <p>WASAPI process loopback слушает дерево процессов плеера, а не весь системный микс. Пять полос с авто-усилением — одинаково живые при любой громкости.</p>
+        </div>
+        <div class="card reveal">
+          <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 3H4Z"></path><path d="M10 22h4"></path></svg></span>
+          <h3>Уведомления</h3>
+          <p>Зарядка, энергосбережение и подключение Bluetooth — компактные карточки с иконками, которые появляются и растворяются сами.</p>
+        </div>
+        <div class="card reveal">
+          <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="4" width="19" height="13" rx="2"></rect><path d="M9 21h6M12 17v4"></path></svg></span>
+          <h3>Работает где угодно</h3>
+          <p>Скрывается в полноэкранном режиме, следует за монитором под курсором, переживает смену DPI и не дублируется в окнах папок.</p>
+        </div>
+        <div class="card reveal">
+          <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7Z"></path></svg></span>
+          <h3>Быстро по определению</h3>
+          <p>Статичный слой кэшируется снимком, кадры идут с частотой 15–100 мс, а в цикле отрисовки — ноль аллокаций памяти.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Дизайн-спецификация -->
+  <section class="design" id="design">
+    <div class="wrap design-cols">
+      <div class="sec-head reveal" style="margin-bottom: 0">
+        <p class="sec-kicker">Спецификация</p>
+        <h2>Токены, взятые прямо из островка</h2>
+        <p>
+          Эта страница следует <a href="https://vercel.com/design/guidelines" target="_blank" rel="noopener noreferrer"
+          style="color: var(--text); text-decoration: underline; text-underline-offset: 3px;">Web Interface Guidelines</a>
+          от Vercel: монохром, композитные анимации только через <code style="font-family: var(--mono); font-size: 0.92em;">transform</code>
+          и <code style="font-family: var(--mono); font-size: 0.92em;">opacity</code>, явный список свойств в переходах,
+          поддержка <code style="font-family: var(--mono); font-size: 0.92em;">prefers-reduced-motion</code>.
+          Заголовки — Lora, текст — Inter, значения ниже — моноширинный.
+        </p>
+      </div>
+      <table class="spec reveal">
+        <tbody>
+          <tr><th scope="row">Пружина</th><td>response 0.48 с · ζ 0.88</td></tr>
+          <tr><th scope="row">Кроссфейд (Reduce Motion)</th><td>150 мс</td></tr>
+          <tr><th scope="row">Компакт</th><td>126 × 32 px <span class="note">+8 px на обложку</span></td></tr>
+          <tr><th scope="row">Раскрытая</th><td>366 × 180 px</td></tr>
+          <tr><th scope="row">Радиус</th><td>48 px <span class="note">капсула — половина высоты</span></td></tr>
+          <tr><th scope="row">Кнопки</th><td>44 × 44 px</td></tr>
+          <tr><th scope="row">Шкала</th><td>6 px · скругление 3 px</td></tr>
+          <tr><th scope="row">Частота кадров</th><td>15–100 мс</td></tr>
+          <tr><th scope="row">Контраст текста</th><td>21:1 <span class="note">WCAG AAA</span></td></tr>
+          <tr><th scope="row">Шрифты</th><td>Inter · Lora · SF&nbsp;Pro в моде</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>© 2026 DynamicPill · <a href="https://github.com/qhaton/dun-pill" target="_blank" rel="noopener noreferrer">GitHub</a></span>
+    <span class="dis">Не связан с Apple Inc. Dynamic Island — товарный знак Apple. Сделано по Vercel Web Interface Guidelines и Apple Human Interface Guidelines.</span>
+  </div>
+</footer>
+
+<script>
+(() => {
+  "use strict";
+
+  // ── Константы островка (mod.wh.cpp) ──────────────────────
+  const COMPACT_W = 126, COMPACT_H = 32;   // настройки по умолчанию
+  const MEDIA_PAD = 8;                     // CollapsedWidth: +8 px под обложку
+  const EXP_W = 366, EXP_H = 180;
+  const HOVER_GROW_W = 8, HOVER_GROW_H = 2;
+  const RADIUS_MAX = 48;
+  const K_FADE = 150;                      // кроссфейд Reduce Motion, мс
+  const GLOW_SPEED = 14;                   // сглаживание подсветки, 1/с
+  const DURATION = 216;                    // 3:36 — длительность демо-трека, с
+
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+  // ── Пружина — точная копия Spring::Step из мода ──────────
+  class Spring {
+    constructor(value, epsilon) {
+      this.value = value; this.target = value; this.velocity = 0; this.eps = epsilon;
+    }
+    settled() {
+      return Math.abs(this.target - this.value) < this.eps &&
+             Math.abs(this.velocity) < this.eps * 10;
+    }
+    step(dt) {
+      const omega = 2 * Math.PI / 0.48;    // response 0.48 с
+      const damping = 1.76;                // 2·ζ, ζ = 0.88
+      const h = 1 / 240;
+      for (let left = dt; left > 0; left -= h) {
+        const s = Math.min(left, h);
+        this.velocity += (omega * omega * (this.target - this.value) -
+                          damping * omega * this.velocity) * s;
+        this.value += this.velocity * s;
+      }
+      if (this.settled()) { this.value = this.target; this.velocity = 0; }
+    }
+  }
+  const clamp01 = v => Math.max(0, Math.min(1, v));
+  const smooth01 = v => { const x = clamp01(v); return x * x * (3 - 2 * x); };
+
+  // ── Состояние ────────────────────────────────────────────
+  const W = new Spring(COMPACT_W + MEDIA_PAD, 0.05);
+  const H = new Spring(COMPACT_H, 0.05);
+  const E = new Spring(0, 0.002);          // 0 — компакт, 1 — раскрыт
+  const K = new Spring(0, 0.002);          // ползунок шкалы
+
+  let expanded = false, hovering = false, playing = false;
+  let position = 96;                        // старт: 1:36 из 3:36
+  let fadeT0 = 0;                           // старта кроссфейда Reduce Motion
+  let dragging = false, hoveringTrack = false;
+  let levels = [0, 0, 0, 0, 0];
+  let signalT = 0;
+
+  const $ = id => document.getElementById(id);
+  const stage = $("stage"), pill = $("pill"), toggle = $("toggle");
+  const layerC = $("layer-compact"), layerE = $("layer-expanded");
+  const fill = $("fill"), knob = $("knob"), track = $("track");
+  const tElapsed = $("t-elapsed"), tRemaining = $("t-remaining");
+  const btnPlay = $("btn-play"), playIcon = $("play-icon");
+
+  // ── Цели пружин ──────────────────────────────────────────
+  function targets() {
+    if (expanded) return [EXP_W, EXP_H, 1];
+    const g = hovering ? 1 : 0;
+    return [COMPACT_W + MEDIA_PAD + HOVER_GROW_W * g,
+            COMPACT_H + HOVER_GROW_H * g, 0];
+  }
+  function updateTargets() {
+    const [w, h, e] = targets();
+    W.target = w; H.target = h; E.target = e;
+  }
+  function setExpanded(v) {
+    if (expanded === v) return;
+    expanded = v;
+    if (!v) hovering = false;
+    toggle.setAttribute("aria-expanded", String(v));
+    toggle.setAttribute("aria-label", v ? "Свернуть плеер" : "Раскрыть плеер");
+    updateTargets();
+  }
+
+  // ── Формат времени — как в островке ──────────────────────
+  const fmt = s => {
+    const t = Math.max(0, Math.floor(s));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+  };
+  const spoken = s => {
+    const t = Math.max(0, Math.floor(s));
+    const m = Math.floor(t / 60), sec = t % 60;
+    return `${m} мин ${sec} сек`;
+  };
+
+  // ── Взаимодействие ───────────────────────────────────────
+  pill.addEventListener("pointerenter", () => { if (!expanded) { hovering = true; updateTargets(); } });
+  pill.addEventListener("pointerleave", () => { if (!expanded && !dragging) { hovering = false; updateTargets(); } });
+  toggle.addEventListener("click", () => setExpanded(!expanded));
+  stage.addEventListener("click", ev => { if (!pill.contains(ev.target)) setExpanded(false); });
+  document.addEventListener("keydown", ev => { if (ev.key === "Escape") setExpanded(false); });
+
+  // Шкала: клик и перетаскивание (оптимистично, без ожидания плеера)
+  function seekFromEvent(ev) {
+    const r = track.getBoundingClientRect();
+    position = clamp01((ev.clientX - r.left) / r.width) * DURATION;
+    updateTimes(true);
+  }
+  track.addEventListener("pointerdown", ev => {
+    dragging = true; track.setPointerCapture(ev.pointerId); seekFromEvent(ev);
+  });
+  track.addEventListener("pointermove", ev => { if (dragging) seekFromEvent(ev); });
+  track.addEventListener("pointerup", () => { dragging = false; });
+  track.addEventListener("pointercancel", () => { dragging = false; });
+  track.addEventListener("pointerenter", () => { hoveringTrack = true; });
+  track.addEventListener("pointerleave", () => { if (!dragging) hoveringTrack = false; });
+  track.addEventListener("keydown", ev => {
+    const step = ev.shiftKey ? 15 : 5;
+    if (ev.key === "ArrowRight") { position = Math.min(DURATION, position + step); updateTimes(true); ev.preventDefault(); }
+    else if (ev.key === "ArrowLeft") { position = Math.max(0, position - step); updateTimes(true); ev.preventDefault(); }
+    else if (ev.key === "Home") { position = 0; updateTimes(true); ev.preventDefault(); }
+    else if (ev.key === "End") { position = DURATION; updateTimes(true); ev.preventDefault(); }
+  });
+
+  // Кнопки управления
+  function morphPlay(playingNow) {
+    const swap = () => {
+      playIcon.innerHTML = playingNow
+        ? `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+             <rect x="3" y="0" width="7" height="24" rx="1"></rect>
+             <rect x="14" y="0" width="7" height="24" rx="1"></rect></svg>`
+        : `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+             <path d="M6.5 4.7 19 12 6.5 19.3Z" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"></path></svg>`;
+    };
+    if (reduceMotion.matches) { swap(); return; }
+    btnPlay.classList.remove("morph"); void btnPlay.offsetWidth;
+    btnPlay.classList.add("morph");
+    setTimeout(swap, 144);                  // фаза сжатия: 45 % от 320 мс
+    setTimeout(() => btnPlay.classList.remove("morph"), 340);
+  }
+  btnPlay.addEventListener("click", () => {
+    playing = !playing;
+    btnPlay.setAttribute("aria-pressed", String(playing));
+    btnPlay.setAttribute("aria-label", playing ? "Пауза" : "Воспроизвести");
+    morphPlay(playing);
+  });
+  for (const id of ["btn-prev", "btn-next"]) {
+    $(id).addEventListener("click", ev => {
+      position = 0; updateTimes(true);
+      if (!reduceMotion.matches) {
+        const b = ev.currentTarget;
+        b.classList.remove("press"); void b.offsetWidth; b.classList.add("press");
+        setTimeout(() => b.classList.remove("press"), 230);
+      }
+    });
+  }
+
+  // ── Время ────────────────────────────────────────────────
+  let lastShownSec = -1;
+  function updateTimes(force) {
+    const sec = Math.floor(position);
+    if (!force && sec === lastShownSec) return;
+    lastShownSec = sec;
+    tElapsed.textContent = fmt(position);
+    tRemaining.textContent = "\u2212" + fmt(DURATION - position);
+    track.setAttribute("aria-valuenow", String(sec));
+    track.setAttribute("aria-valuetext", spoken(position));
+  }
+
+  // ── Эквалайзер: та же сглаживающая формула, что в моде ───
+  function updateLevels(dt) {
+    signalT += dt;
+    for (let i = 0; i < 5; ++i) {
+      let target = 0;
+      if (playing) {
+        const wob = (Math.sin(signalT * (2.6 + i * 1.7) + i * 2.1) +
+                     Math.sin(signalT * (5.1 + i * 0.9) + i) + 2) / 4;
+        const beat = 0.55 + 0.45 * Math.abs(Math.sin(signalT * Math.PI * 1.9));
+        target = clamp01(wob * beat * (0.75 + 0.25 * Math.sin(i * 1.3)));
+      }
+      const speed = target > levels[i] ? 24 : 8;   // быстрый подъём, мягкий спад
+      const step = (target - levels[i]) * (1 - Math.exp(-speed * dt));
+      levels[i] += step;
+    }
+  }
+
+  // ── Кадр ─────────────────────────────────────────────────
+  let last = performance.now(), firstFrame = true;
+  const barsC = document.querySelectorAll(".c-wave i");
+  const barsE = document.querySelectorAll(".e-wave i");
+
+  function frame(now) {
+    const elapsed = now - last; last = now;
+    const dt = Math.min(firstFrame ? 1 / 60 : elapsed / 1000, 0.05);
+    firstFrame = false;
+
+    // позиция трека
+    if (playing && !dragging) {
+      position += dt;
+      if (position >= DURATION) { position = 0; }
+      updateTimes(false);
+    }
+
+    // пружины (или снап при Reduce Motion — как в островке)
+    if (reduceMotion.matches) {
+      if (E.value !== E.target) fadeT0 = now;
+      W.value = W.target; H.value = H.target; E.value = E.target; K.value = K.target;
+    } else {
+      W.step(dt); H.step(dt); E.step(dt); K.step(dt);
+    }
+
+    let fade = 1;
+    if (reduceMotion.matches && fadeT0 && now - fadeT0 < K_FADE) {
+      fade = smooth01((now - fadeT0) / K_FADE);
+    }
+
+    const w = W.value, h = H.value, e = clamp01(E.value);
+    const compactAlpha = (1 - smooth01(e * 4)) * fade;
+    const expandedAlpha = smooth01((e - 0.35) / 0.65) * fade;
+    const radius = Math.max(0, Math.min(h / 2, RADIUS_MAX) - 2 * compactAlpha);
+
+    // геометрия пилюли (единственное место, где трогаем layout — это и есть подпись островка)
+    pill.style.width = w.toFixed(2) + "px";
+    pill.style.height = h.toFixed(2) + "px";
+    pill.style.borderRadius = radius.toFixed(2) + "px";
+    pill.style.boxShadow =
+      `inset 0 0 0 1px rgba(255,255,255,${(0.18 + 0.10 * smooth01(e)).toFixed(3)}), ` +
+      `0 6px 24px rgba(0,0,0,${(0.22 * e).toFixed(3)})`;
+
+    // слои
+    layerC.style.opacity = compactAlpha.toFixed(3);
+    layerE.style.opacity = expandedAlpha.toFixed(3);
+    layerC.style.visibility = compactAlpha < 0.01 ? "hidden" : "visible";
+    layerE.style.visibility = expandedAlpha < 0.01 ? "hidden" : "visible";
+
+    // компактная раскладка (DrawCompact)
+    const side = h * 0.68, margin = (h - side) / 2 + 1;
+    layerC.style.setProperty("--side", side.toFixed(2) + "px");
+    layerC.style.setProperty("--m", (margin + 3).toFixed(2) + "px");
+    layerC.style.setProperty("--wsize", (side * 0.72).toFixed(2) + "px");
+
+    // подсветка кнопок: CSS-переход 90 мс ≈ τ = 1/GLOW_SPEED (71 мс)
+    // прогресс и ползунок
+    const p = clamp01(position / DURATION);
+    fill.style.transform = `scaleX(${p.toFixed(4)})`;
+    K.target = hoveringTrack || dragging ? 1 : 0;
+    const kv = clamp01(K.value);
+    knob.style.opacity = kv.toFixed(3);
+    knob.style.transform =
+      `translateX(${(p * 234).toFixed(2)}px) scale(${Math.max(0.001, kv).toFixed(3)})`;
+
+    // эквалайзер
+    updateLevels(dt);
+    for (let i = 0; i < 5; ++i) {
+      const v = Math.max(0.04, levels[i]).toFixed(3);
+      barsC[i].style.setProperty("--lvl", v);
+      barsE[i].style.setProperty("--lvl", v);
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  updateTimes(true);
+
+  // ── Появление секций (только opacity/transform) ──────────
+  const io = new IntersectionObserver(entries => {
+    for (const en of entries) {
+      if (en.isIntersecting) { en.target.classList.add("in"); io.unobserve(en.target); }
+    }
+  }, { threshold: 0.15 });
+  document.querySelectorAll(".reveal").forEach(el => io.observe(el));
+})();
+</script>
+</body>
+</html>
