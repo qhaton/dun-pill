@@ -4,6 +4,7 @@
 // @description     Минималистичный музыкальный островок в стиле Apple для Windows: управление воспроизведением, обложка альбома, аудиоэквалайзер и системные уведомления.
 // @version         3.0.0
 // @author          qhaton
+// @github          https://github.com/qhaton
 // @include         explorer.exe
 // @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject
 // ==/WindhawkMod==
@@ -11,6 +12,52 @@
 // ==WindhawkModReadme==
 /*
 # DynamicPill
+
+![DynamicPill](https://raw.githubusercontent.com/qhaton/dun-pill/catalog-screenshot/assets/catalog-screenshot.jpg)
+
+A compact music overlay for Windows inspired by Apple's Dynamic Island.
+It sits at the top of the screen and combines music controls, information
+about the current track, and unobtrusive system notifications.
+
+## Features
+
+- **Mini player:** shows album art and an animated equalizer.
+- **Music controls:** the expanded player lets you skip tracks and control playback.
+- **Progress:** click the bar or drag the scrubber to seek within the track.
+- **Audio reactivity:** the equalizer reacts to the sound of the current player, not the whole system mix.
+- **Notifications:** power connection, battery saver, and Bluetooth devices.
+- **Appearance settings:** sizes, position, border, and font.
+
+## Controls
+
+- Click the island to expand or collapse the player.
+- Hover the progress bar — a seek scrubber appears.
+- Click or drag the progress bar in the expanded player to seek.
+- Clicking outside the player collapses it.
+- Middle-click the island or press Ctrl+Alt+F8 (fallback Ctrl+Shift+F8) to show a test notification.
+
+## Difference from similar mods
+
+- **Media-first, minimal scope:** only music playback, track info, and system
+  notifications — no weather, clipboard, lyrics, or other panels.
+- **Player-only audio analysis:** by default the visualizer reacts to the
+  current music player's audio via a process loopback instead of the whole
+  system mix.
+- **Motion follows the Apple Human Interface Guidelines:** spring-based
+  expansion with reduced-motion support (honors the Windows "Animation
+  effects" setting).
+
+## Notes
+
+- For album art and track info, the player app must support Windows media sessions.
+- On multiple monitors, the island appears on top of the monitor where the cursor is.
+- While the island is hidden because of a fullscreen app, player polling, audio capture, and rendering are paused.
+- The font is configurable in settings; the default is **Inter** (the font must be installed).
+- The equalizer only analyzes the sound and does not modify it; without the "player only" setting it reacts to the whole system mix.
+
+---
+
+# DynamicPill (русский)
 
 Компактный музыкальный островок для Windows, вдохновлённый Dynamic Island от Apple.
 Он располагается в верхней части экрана и объединяет управление музыкой,
@@ -40,6 +87,12 @@
 - Пока островок скрыт из-за полноэкранного приложения, опрос плеера, захват звука и отрисовка остановлены.
 - Шрифт настраивается в настройках; по умолчанию **Inter** (нужен установленный шрифт).
 - Эквалайзер только анализирует звук и не меняет его; без настройки «только для плеера» — весь системный микс.
+
+## Отличия от похожих модов
+
+- **Только музыка и уведомления:** нет погоды, буфера обмена, текста песен и других панелей — только воспроизведение, трек и системные события.
+- **Звук только плеера:** по умолчанию визуал реагирует на аудио текущего плеера через process loopback, а не на весь системный микс.
+- **Анимации по Apple HIG:** пружинное раскрытие с поддержкой Reduce Motion (учитывает настройку Windows «Эффекты анимации»).
 */
 // ==/WindhawkModReadme==
 
