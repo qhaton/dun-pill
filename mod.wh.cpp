@@ -2,7 +2,7 @@
 // @id              dynamic-pill-overlay
 // @name            DynamicPill
 // @description     Минималистичный музыкальный островок в стиле Apple для Windows: управление воспроизведением, обложка альбома, аудиоэквалайзер и системные уведомления.
-// @version         2.7.0
+// @version         3.0.beta
 // @author          qhaton
 // @include         explorer.exe
 // @compilerOptions -lgdiplus -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -lruntimeobject
@@ -738,10 +738,16 @@ bool RunCommands(GlobalSystemMediaTransportControlsSession const& session) {
         std::lock_guard<std::mutex> lock(g_commandMutex);
         pending.swap(g_commands);
     }
-    for (const auto& request : pending) {
+    for (size_t i = 0; i < pending.size(); ++i) {
+        // При перемотке в очередь попадает несколько seek'ов подряд —
+        // выполняем только последний в серии, остальные он и так заменяет.
+        if (pending[i].command == Command::Seek && i + 1 < pending.size() &&
+            pending[i + 1].command == Command::Seek) {
+            continue;
+        }
         if (Signaled(g_stopEvent)) break;
         try {
-            switch (request.command) {
+            switch (pending[i].command) {
                 case Command::Toggle: GetWithTimeout(session.TryTogglePlayPauseAsync()); break;
                 case Command::Prev: GetWithTimeout(session.TrySkipPreviousAsync()); break;
                 case Command::Next: GetWithTimeout(session.TrySkipNextAsync()); break;
@@ -750,7 +756,7 @@ bool RunCommands(GlobalSystemMediaTransportControlsSession const& session) {
                     if (!timeline) break;
                     GetWithTimeout(session.TryChangePlaybackPositionAsync(
                         timeline.StartTime().count() +
-                        static_cast<int64_t>(request.seekTarget * 1e7)));
+                        static_cast<int64_t>(pending[i].seekTarget * 1e7)));
                     break;
                 }
             }
