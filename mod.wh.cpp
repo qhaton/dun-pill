@@ -45,10 +45,10 @@
 
 // ==WindhawkModSettings==
 /*
-- pillWidth: 125
+- pillWidth: 126
   $name: Ширина компактного островка
   $description: Ширина мини-плеера в свернутом состоянии, в пикселях.
-- pillHeight: 37
+- pillHeight: 32
   $name: Высота компактного островка
   $description: Высота мини-плеера в свернутом состоянии, в пикселях.
 - topOffset: 8
@@ -57,7 +57,7 @@
 - expandedWidth: 366
   $name: Ширина раскрытого плеера
   $description: Ширина большой панели плеера, в пикселях.
-- expandedHeight: 160
+- expandedHeight: 180
   $name: Высота раскрытого плеера
   $description: Высота большой панели плеера, в пикселях.
 - showBorder: true
@@ -254,10 +254,10 @@ void LoadSettings() {
         const int v = Wh_GetIntSetting(name);
         return static_cast<float>(v <= 0 ? fallback : std::clamp(v, lo, hi));
     };
-    g_cfg.compactW = get(L"pillWidth", 40, 400, 125);
-    g_cfg.compactH = get(L"pillHeight", 14, 60, 37);
+    g_cfg.compactW = get(L"pillWidth", 40, 400, 126);
+    g_cfg.compactH = get(L"pillHeight", 14, 60, 32);
     g_cfg.expandedW = get(L"expandedWidth", 300, 600, 366);
-    g_cfg.expandedH = get(L"expandedHeight", 150, 160, 160);
+    g_cfg.expandedH = get(L"expandedHeight", 170, 320, 180);
     g_cfg.top = static_cast<float>(std::clamp(Wh_GetIntSetting(L"topOffset"), 0, 200));
     g_cfg.border = Wh_GetIntSetting(L"showBorder") != 0;
     g_cfg.hideFullscreen = Wh_GetIntSetting(L"hideInFullscreen") != 0;
@@ -2101,7 +2101,7 @@ private:
             (Notifying() ? 0.0f : 1.0f - Smooth01(e * 4)) * motionFade;
         const float radius =
             Notifying() ? pill.Height / 2
-                        : std::fmax(0.0f, std::fmin(pill.Height / 2, 44.0f) -
+                        : std::fmax(0.0f, std::fmin(pill.Height / 2, 48.0f) -
                                               (mediaShown_ ? 2.0f * compactAlpha : 0.0f));
 
         // Статику кэшируем только в полностью раскрытом и неподвижном виде:
